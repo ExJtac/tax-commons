@@ -95,14 +95,18 @@ function showStorageMessage() {
 }
 
 function overview() {
+  const estimateApplies = !draft.status || inScope();
   const complete = [Boolean(draft.status), countChecked() === activeDocuments().length, Boolean(result && !result.example), Boolean(draft.choice)];
   const steps = [
     ['profile', 'Set up your filing profile', 'Choose a filing status and what applied to you this year.'],
     ['documents', 'Gather your documents', 'Work through a checklist based on your situation.'],
-    ['estimate', 'Explore your tax estimate', 'See how federal income tax brackets apply to W-2 wages.'],
+    ['estimate', 'Explore your tax estimate', estimateApplies
+      ? 'See how federal income tax brackets apply to W-2 wages.'
+      : 'Optional example for W-2 wages. Your profile includes other circumstances.'],
     ['filing', 'Find a free way to file', 'Compare IRS online options and volunteer help.'],
   ];
-  const next = steps[complete.indexOf(false)]?.[0] ?? 'filing';
+  const applicable = steps.filter(([key]) => key !== 'estimate' || estimateApplies);
+  const next = steps.find(([key], index) => !complete[index] && (key !== 'estimate' || estimateApplies))?.[0] ?? 'filing';
   const count = complete.filter(Boolean).length;
   return `
     <section class="hero" aria-labelledby="hero-title">
@@ -120,11 +124,11 @@ function overview() {
     </section>
     <div class="dashboard-grid">
       <section class="panel checklist-panel" aria-labelledby="checklist-heading">
-        <div class="panel-heading"><h2 id="checklist-heading">Your prep checklist</h2><span class="pill">${count} of 4 done</span></div>
-        <progress max="4" value="${count}" aria-label="Preparation progress"></progress>
+        <div class="panel-heading"><h2 id="checklist-heading">Your prep checklist</h2><span class="pill">${count} of ${applicable.length} done</span></div>
+        <progress max="${applicable.length}" value="${count}" aria-label="Preparation progress"></progress>
         <ol class="steps">
           ${steps.map(([key, name, detail], index) => `
-            <li><a class="step" href="#${key}"><span class="step-number ${complete[index] ? 'done' : ''}">${complete[index] ? '✓' : index + 1}<span class="sr-only">${complete[index] ? ' Complete' : ''}</span></span>
+            <li><a class="step" href="#${key}"><span class="step-number ${complete[index] ? 'done' : ''}">${complete[index] ? '✓' : key === 'estimate' && !estimateApplies ? '–' : index + 1}<span class="sr-only">${complete[index] ? ' Complete' : ''}</span></span>
               <span class="step-copy"><strong>${name}</strong><small>${detail}</small></span><span class="step-arrow" aria-hidden="true">›</span></a></li>`).join('')}
         </ol>
       </section>
