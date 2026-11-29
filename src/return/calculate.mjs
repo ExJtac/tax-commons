@@ -12,6 +12,15 @@ export const RELATIONSHIPS = [
   'Son', 'Daughter', 'Stepson', 'Stepdaughter', 'Foster child', 'Grandchild',
   'Brother', 'Sister', 'Half brother', 'Half sister', 'Stepbrother', 'Stepsister', 'Niece', 'Nephew',
 ];
+// 2025 Form 1040 instructions for Schedule 1-A, Part III. These are shares in twelfths
+// so that totals can be rounded once, after adding every employer's eligible premium.
+export const OVERTIME_METHODS = {
+  reported: { label: 'Employer reported the qualified premium separately', twelfths: 12 },
+  timeAndHalf: { label: 'Total pay for overtime hours at time and a half', twelfths: 4 },
+  doublePremium: { label: 'Extra premium above regular wages for double-time hours', twelfths: 6 },
+  doubleTotal: { label: 'Total pay for overtime hours at double time', twelfths: 3 },
+};
+
 const EIC_LIMITS = [19_104, 50_434, 57_310, 61_555, 26_214, 57_554, 64_430, 68_675];
 
 function tableIndex(income) {
@@ -44,6 +53,35 @@ function age(year, januaryFirst) {
 const validCents = amount => Number.isSafeInteger(amount) && amount >= 0 && amount <= 9_999_999_999;
 const dollars = cents => Math.round(cents / 100);
 const sum = (items, key) => items.reduce((total, item) => total + item[key], 0);
+
+function overtimeDeduction(w2s, status, agi) {
+  let premiums = 0;
+  for (const [index, w2] of w2s.entries()) {
+    if (w2.overtime == null) continue;
+    const { method, amount, confirmed } = w2.overtime;
+    if (!Object.hasOwn(OVERTIME_METHODS, method) || !validCents(amount) || amount <= 0 || confirmed !== true) {
+      return { error: `W-2 ${index + 1}: select how your overtime was reported, enter a positive amount, and confirm the eligibility rules.` };
+    }
+    const premium = amount * OVERTIME_METHODS[method].twelfths;
+    if (premium > w2.wages * 12) {
+      return { error: `W-2 ${index + 1}: qualified overtime in this workflow cannot exceed that form’s Box 1 wages.` };
+    }
+    premiums += premium;
+  }
+  if (!premiums) return null;
+
+  // Schedule 1-A, lines 14a–21. AGI equals MAGI within the supported return scope.
+  const qualified = Math.round(premiums / 1_200);
+  const joint = status === 'joint';
+  const cap = joint ? 25_000 : 12_500;
+  const limited = Math.min(qualified, cap);
+  const threshold = joint ? 300_000 : 150_000;
+  const aboveThreshold = agi - threshold;
+  const phaseoutThousands = Math.floor(Math.max(aboveThreshold, 0) / 1_000);
+  const phaseout = phaseoutThousands * 100;
+  const deduction = Math.max(limited - phaseout, 0);
+  return { qualified, cap, limited, threshold, aboveThreshold, phaseoutThousands, phaseout, deduction };
+}
 
 function childCredits({ status, children, agi, tax, eic, w2s, wages }) {
   const qualifying = children.filter(child => child.ctc).length;
@@ -110,7 +148,11 @@ export function prepareReturn(input) {
   if (wages <= 0) return { error: 'This workflow requires at least $1 of total W-2 wages after rounding.' };
 
   const deduction = RETURN_STATUSES[status].deduction;
-  const taxable = Math.max(agi - deduction, 0);
+  const overtime = overtimeDeduction(w2s, status, agi);
+  if (overtime?.error) return overtime;
+  const additionalDeduction = overtime?.deduction ?? 0;
+  const totalDeductions = deduction + additionalDeduction;
+  const taxable = Math.max(agi - totalDeductions, 0);
   const tax = incomeTax(status, taxable);
   const eicChildren = children.length;
   const ageTest = taxpayers.some(person => age(person.year, person.januaryFirst) >= 25);
@@ -124,11 +166,11 @@ export function prepareReturn(input) {
   const refund = Math.max(payments - totalTax, 0);
   const due = Math.max(totalTax - payments, 0);
   return {
-    status, children, credits, wages, taxableInterest, agi, deduction, taxable, tax, eic, eicChildren,
+    status, children, credits, wages, taxableInterest, agi, deduction, overtime, taxable, tax, eic, eicChildren,
     withholding, totalTax, refundableCredits, payments, refund, due,
     lines: {
       '1a': wages, '1z': wages, '2b': taxableInterest, 9: agi, '11a': agi, '11b': agi,
-      '12e': deduction, 14: deduction, 15: taxable, 16: tax, 18: tax, 19: credits.nonrefundable,
+      '12e': deduction, '13b': additionalDeduction, 14: totalDeductions, 15: taxable, 16: tax, 18: tax, 19: credits.nonrefundable,
       21: credits.nonrefundable, 22: totalTax, 24: totalTax, '25a': withholding, '25d': withholding,
       '27a': eic, 28: credits.refundable, 32: refundableCredits, 33: payments, 34: refund, '35a': refund, 37: due,
     },

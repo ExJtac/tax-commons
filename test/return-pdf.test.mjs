@@ -65,3 +65,51 @@ test('IRS forms retain editable identity fields and the calculated values and ap
     assert.equal(identity.isReadOnly(), false);
   }
 });
+
+test('overtime deduction transfers from both pages of Schedule 1-A to Form 1040', {
+  skip: assets ? false : 'Build the app and set TAX_COMMONS_PDF_ASSETS to the generated return/assets directory.',
+}, async () => {
+  const { PDFDocument } = await import(pathToFileURL(resolve(assets, 'pdf-lib.mjs')));
+  const cases = [
+    { wages: 165_000, method: 'reported', amount: 27_000, qualified: 27_000, capped: 12_500, deduction: 11_000,
+      above: 15_000, thousands: '15', phaseout: '1500', taxable: 138_250 },
+    { wages: 65_000, method: 'timeAndHalf', amount: 15_000, qualified: 5_000, capped: 5_000, deduction: 5_000,
+      above: -85_000, thousands: undefined, phaseout: undefined, taxable: 44_250 },
+  ];
+  for (const data of cases) {
+    const result = prepareReturn({
+      status: 'single', filer: { year: 1990, januaryFirst: false }, interest: 0, scopeConfirmed: true,
+      children: [], w2s: [{
+        wages: data.wages * 100, withholding: 0,
+        overtime: { method: data.method, amount: data.amount * 100, confirmed: true },
+      }],
+    });
+    assert.ok(!result.error, result.error);
+    const s = (page, field) => `form1[0].Page${page}[0].f${page}_${field}[0]`;
+    const form1a = {
+      [s(1, '03')]: data.wages, [s(1, '09')]: data.wages, [s(1, '22')]: data.qualified,
+      [s(1, '24')]: data.qualified, [s(1, '25')]: data.capped, [s(1, '26')]: data.wages,
+      [s(1, '27')]: 150_000, [s(1, '28')]: data.above, [s(1, '29')]: data.thousands,
+      [s(1, '30')]: data.phaseout, [s(1, '31')]: data.deduction, [s(2, '23')]: data.deduction,
+    };
+    const f = (page, field) => `topmostSubform[0].Page${page}[0].f${page}_${field}[0]`;
+    const form1040 = {
+      [f(1, '47')]: data.wages, [f(2, '01')]: data.wages, [f(2, '02')]: 15_750,
+      [f(2, '04')]: data.deduction, [f(2, '05')]: 15_750 + data.deduction, [f(2, '06')]: data.taxable,
+    };
+    for (const [kind, expected, identity] of [['1a', form1a, s(1, '02')], ['1040', form1040, f(1, '16')]]) {
+      const bytes = await fillTaxPdf(PDFDocument, await readFile(resolve(assets, `${kind}.pdf`)), kind, result);
+      if (output) await writeFile(resolve(output, `overtime-${kind}-${data.wages}.pdf`), bytes);
+      const reopened = await PDFDocument.load(bytes);
+      assert.equal(reopened.getPageCount(), 2);
+      const form = reopened.getForm();
+      for (const [name, value] of Object.entries(expected)) {
+        const field = form.getTextField(name);
+        assert.equal(field.getText(), value === undefined ? undefined : String(value), name);
+        if (value !== undefined) assert.ok(field.acroField.getWidgets().every(widget => widget.getAppearances()?.normal), name);
+      }
+      assert.equal(form.getTextField(identity).getText(), undefined);
+      assert.equal(form.getTextField(identity).isReadOnly(), false);
+    }
+  }
+});

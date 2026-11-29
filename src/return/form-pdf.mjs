@@ -1,7 +1,7 @@
 const prefix = (page, field) => `topmostSubform[0].Page${page}[0].${field}`;
 const pageOne = Object.freeze({ '1a': 47, '1z': 57, '2b': 59, 9: 73, '11a': 75 });
 const pageTwo = Object.freeze({
-  '11b': 1, '12e': 2, 14: 5, 15: 6, 16: 8, 18: 10, 19: 11, 21: 13, 22: 14, 24: 16,
+  '11b': 1, '12e': 2, '13b': 4, 14: 5, 15: 6, 16: 8, 18: 10, 19: 11, 21: 13, 22: 14, 24: 16,
   '25a': 17, '25d': 20, '27a': 23, 28: 24, 32: 28, 33: 29, 34: 30, '35a': 31, 37: 35,
 });
 const statuses = {
@@ -41,6 +41,24 @@ function fill1040(form, result) {
     if (child.student) check(form, 1, `${row(6)}c1_${20 + index * 2}[0]`);
     check(form, 1, `${row(7)}c1_${28 + index}[${child.ctc ? 0 : 1}]`);
   }
+}
+
+function fill1a(form, result) {
+  const { overtime, agi } = result;
+  const fields = {
+    3: agi, 9: agi, 22: overtime.qualified, 24: overtime.qualified,
+    25: overtime.limited, 26: agi, 27: overtime.threshold,
+    28: overtime.aboveThreshold, 31: overtime.deduction,
+  };
+  if (overtime.aboveThreshold > 0) {
+    fields[29] = overtime.phaseoutThousands;
+    fields[30] = overtime.phaseout;
+  }
+  for (const [field, value] of Object.entries(fields)) {
+    const name = `form1[0].Page1[0].f1_${field.padStart(2, '0')}[0]`;
+    form.getTextField(name).setText(String(value));
+  }
+  form.getTextField('form1[0].Page2[0].f2_23[0]').setText(String(overtime.deduction));
 }
 
 function fill8812(form, result) {
@@ -93,11 +111,16 @@ function fillEic(form, result) {
   }
 }
 
-const fillers = { '1040': fill1040, '8812': fill8812, eic: fillEic };
+const forms = {
+  '1040': { title: 'Form-1040', fill: fill1040 },
+  '1a': { title: 'Schedule-1-A', fill: fill1a },
+  '8812': { title: 'Schedule-8812', fill: fill8812 },
+  eic: { title: 'Schedule-EIC', fill: fillEic },
+};
 
 export async function fillTaxPdf(PDFDocument, template, kind, result) {
   const pdf = await PDFDocument.load(template);
-  fillers[kind](pdf.getForm(), result);
+  forms[kind].fill(pdf.getForm(), result);
   // Keep the official forms editable so names, SSNs, and other personal entries stay outside the app.
   return pdf.save();
 }
@@ -113,7 +136,7 @@ export async function downloadTaxPdf(kind, result) {
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = `Tax-Commons-2025-${kind === '1040' ? 'Form-1040' : kind === 'eic' ? 'Schedule-EIC' : 'Schedule-8812'}.pdf`;
+  link.download = `Tax-Commons-2025-${forms[kind].title}.pdf`;
   document.body.append(link);
   link.click();
   link.remove();

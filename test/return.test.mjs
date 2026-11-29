@@ -104,3 +104,79 @@ test('computes a balance due and rejects unsupported or unconfirmed input', () =
   assert.match(prepareReturn(household({ children: [child(2001, { student: true })] })).error, /child’s age/);
   assert.match(prepareReturn(household({ filer: { year: 1961, januaryFirst: true } })).error, /under age 65/);
 });
+
+const withOvertime = (wages, method, amount, confirmed = true) => ({
+  ...w2(wages), overtime: { method, amount: Math.round(amount * 100), confirmed },
+});
+
+test('2025 Form 1040 instructions and Notice 2025-69 isolate the federally required premium', () => {
+  // IRS 1040 instructions, Schedule 1-A Part III Examples 1–3 use three ways to identify the same $5,000.
+  // Notice 2025-69, Examples 1 and 2 show separately reported premium and combined time-and-a-half pay.
+  for (const [wages, method, recordAmount] of [
+    [65_000, 'reported', 5_000], [65_000, 'timeAndHalf', 15_000],
+    [70_000, 'doublePremium', 10_000], [70_000, 'doubleTotal', 20_000],
+  ]) {
+    const result = prepareReturn(household({
+      status: 'single', children: [], w2s: [withOvertime(wages, method, recordAmount)],
+    }));
+    assert.equal(result.overtime.qualified, 5_000, method);
+    assert.equal(result.lines['13b'], 5_000, method);
+    assert.equal(result.lines['1a'], wages, method);
+    assert.equal(result.lines['11b'], wages, method);
+    assert.equal(result.lines[14], 20_750, method);
+    assert.equal(result.lines[15], wages - 20_750, method);
+  }
+});
+
+test('IRS Internal Revenue Manual examples reproduce the cap and income phaseout', () => {
+  // IRM 21.6.4.4.3.2, examples below paragraph 3.
+  const single = prepareReturn(household({
+    status: 'single', children: [], w2s: [withOvertime(165_000, 'reported', 27_000)],
+  }));
+  assert.equal(single.overtime.qualified, 27_000);
+  assert.equal(single.overtime.limited, 12_500);
+  assert.equal(single.overtime.phaseout, 1_500);
+  assert.equal(single.lines['13b'], 11_000);
+  const joint = prepareReturn(household({
+    status: 'joint', spouse: person(1989), children: [],
+    w2s: [withOvertime(110_000, 'reported', 25_000), withOvertime(90_000, 'reported', 10_000)],
+  }));
+  assert.equal(joint.overtime.qualified, 35_000);
+  assert.equal(joint.overtime.phaseout, 0);
+  assert.equal(joint.lines['13b'], 25_000);
+});
+
+test('Schedule 1-A rounds down phaseout thousands and rounds pooled premiums once', () => {
+  for (const [wages, reduction, deduction] of [[150_050, 0, 600], [151_500, 100, 500], [156_000, 600, 0]]) {
+    const result = prepareReturn(household({
+      status: 'surviving', w2s: [withOvertime(wages, 'reported', 600)],
+    }));
+    assert.equal(result.overtime.phaseout, reduction);
+    assert.equal(result.lines['13b'], deduction);
+  }
+  const result = prepareReturn(household({
+    w2s: [withOvertime(15_000, 'timeAndHalf', .99), withOvertime(10_000, 'reported', .17)],
+  }));
+  assert.equal(result.lines['13b'], 1);
+});
+
+test('the overtime deduction retains EITC earnings and recalculates the child credit split and refund', () => {
+  const before = prepareReturn(household({ w2s: [w2(41_000, 100)] }));
+  const after = prepareReturn(household({ w2s: [{ ...withOvertime(41_000, 'timeAndHalf', 15_000), withholding: 10_000 }] }));
+  assert.equal(after.lines['11b'], before.lines['11b']);
+  assert.equal(after.lines['27a'], before.lines['27a']);
+  assert.deepEqual([before.lines[16], after.lines[16]], [1_745, 1_238]);
+  assert.deepEqual([before.lines[28], after.lines[28]], [455, 962]);
+  assert.equal(after.refund - before.refund, 507);
+});
+
+test('unsupported or unconfirmed overtime fails closed', () => {
+  for (const [form, error] of [
+    [withOvertime(20_000, 'reported', 2_000, false), /confirm the eligibility rules/],
+    [withOvertime(20_000, 'doubleTotal', 0), /enter a positive amount/],
+    [withOvertime(20_000, 'unspecified', 5_000), /select how your overtime was reported/],
+    [withOvertime(20_000, 'reported', 21_000), /cannot exceed that form’s Box 1 wages/],
+  ]) {
+    assert.match(prepareReturn(household({ w2s: [form] })).error, error);
+  }
+});

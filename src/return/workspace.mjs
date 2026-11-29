@@ -1,20 +1,25 @@
 import { parseMoney } from '../tax.mjs';
-import { prepareReturn, RELATIONSHIPS, RETURN_STATUSES, RETURN_YEAR } from './calculate.mjs';
+import { OVERTIME_METHODS, prepareReturn, RELATIONSHIPS, RETURN_STATUSES, RETURN_YEAR } from './calculate.mjs';
 import { downloadTaxPdf } from './form-pdf.mjs';
 
 const irs = 'https://www.irs.gov';
 const instructions = irs + '/instructions/i1040gi';
+const overtimeSource = instructions + '#en_US_2025_publink1000167525';
 const eicSource = irs + '/publications/p596';
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 const money = value => dollars.format(value);
 const steps = ['Check scope', 'Income', 'Children', 'Review'];
 const scope = {
   home: ['U.S. residency and Social Security numbers', 'You and your spouse on a joint return were U.S. citizens or resident aliens all year, had your main home in the U.S. for more than half of 2025, and had work-valid SSNs by the due date, including extensions.'],
-  deductions: ['Base standard deduction', 'You (and your spouse, if filing jointly) were under 65, were not blind, and could not be claimed as a dependent or as another person’s qualifying child. You have no itemized or special deductions, including qualified tips, overtime, or car loan interest.'],
+  deductions: ['Standard deduction', 'You (and your spouse, if filing jointly) were under 65, were not blind, and could not be claimed as a dependent or as another person’s qualifying child. You use the standard deduction. Qualified overtime is supported. Tips, car loan interest, and other special deductions need a different filing option.'],
   income: ['Ordinary employee wages', 'Your income was regular W-2 wages plus, optionally, up to $1,500 of simple U.S. bank interest. No special W-2 income such as statutory employee wages or combat pay, other income, digital asset activity requiring a Yes answer, or reasons to file Schedule B.'],
   other: ['No other credits, taxes, or payments to report', 'No Marketplace coverage, childcare, education or retirement savings credits, other adjustments, estimated or extension payments, prior credit disallowance, excess Social Security withholding, or other taxes such as Additional Medicare Tax.'],
 };
-const w2Row = () => ({ wages: '', withholding: '', socialSecurity: '', medicare: '' });
+const w2Amounts = ['wages', 'withholding', 'socialSecurity', 'medicare'];
+const w2Row = () => ({
+  wages: '', withholding: '', socialSecurity: '', medicare: '',
+  overtimeMethod: '', overtimeAmount: '', overtimeConfirmed: false,
+});
 const childRow = () => ({ year: '', relationship: '', months: '', student: false, januaryFirst: false, eligible: false });
 
 let current;
@@ -50,18 +55,39 @@ function scopeForm() {
 const amountInput = (name, label, required = false) =>
   `<div class="field"><label for="${name}">${label}</label><div class="money"><span aria-hidden="true">$</span><input type="text" inputmode="decimal" maxlength="11" autocomplete="off" spellcheck="false" name="${name}" id="${name}" placeholder="0.00"${required ? ' required' : ''}></div></div>`;
 
+function overtimeFields(row, index) {
+  const method = `overtimeMethod-${index}`;
+  return `<details${row.overtimeMethod ? ' open' : ''}>
+    <summary>Qualified overtime deduction, if applicable</summary>
+    <p class="field-help">Check W-2 box 14, an employer statement, or your full-year payroll records. Use the federally required overtime premium for this employer. State-only overtime and voluntary holiday premiums generally don’t qualify. <a href="${overtimeSource}">IRS overtime examples</a></p>
+    <div class="field">
+      <label for="${method}">How did this employer show overtime?</label>
+      <select name="${method}" id="${method}" data-overtime-method="${index}">
+        <option value="">No qualified overtime for this W-2</option>
+        ${Object.entries(OVERTIME_METHODS).map(([key, item]) => `<option value="${key}">${item.label}</option>`).join('')}
+      </select>
+    </div>
+    <div data-overtime-fields hidden>
+      ${amountInput(`overtimeAmount-${index}`, 'Overtime amount from your records')}
+      ${checkbox(`overtimeConfirmed-${index}`, 'I confirm this overtime qualifies', 'The selected amount comes from my 2025 records and identifies federally required overtime under the Fair Labor Standards Act. The qualified premium is included in Box 1. I’m filing jointly if considered married under federal tax rules.')}
+    </div>
+    <p class="field-help">If you’re unsure which amount to enter, ask your employer for the qualified premium or use the IRS examples. Keep your supporting payroll records.</p>
+  </details>`;
+}
+
 function incomeForm() {
   return `<h2>Enter your W-2s</h2>
     <p class="field-help">Add one row per form, including your spouse’s W-2s for a joint return. Use 0 when box 2 is blank.</p>
-    ${draft.w2s.map((_, i) => `<fieldset class="return-set">
+    ${draft.w2s.map((row, i) => `<fieldset class="return-set">
       <legend>W-2 ${i + 1}</legend>
       <div class="choice-grid">${amountInput(`wages-${i}`, 'Box 1 · Wages', true)}
       ${amountInput(`withholding-${i}`, 'Box 2 · Federal income tax withheld', true)}</div>
-      <details ${draft.w2s[i].socialSecurity || draft.w2s[i].medicare ? 'open' : ''}>
+      <details ${row.socialSecurity || row.medicare ? 'open' : ''}>
         <summary>Boxes 4 and 6 · needed for some families with three or more children</summary>
         <div class="choice-grid">${amountInput(`socialSecurity-${i}`, 'Box 4 · Social Security tax withheld')}
         ${amountInput(`medicare-${i}`, 'Box 6 · Medicare tax withheld')}</div>
       </details>
+      ${overtimeFields(row, i)}
       ${i ? `<button class="button plain return-remove" type="button" data-remove-w2="${i}">Remove W-2 ${i + 1}</button>` : ''}
     </fieldset>`).join('')}
     <button class="button plain" type="button" data-action="add-w2">Add another W-2</button>
@@ -99,6 +125,7 @@ function showReview() {
   const items = [
     ['Adjusted gross income', '11b', result.agi],
     ['Standard deduction', '12e', result.deduction],
+    ...(result.overtime ? [['Qualified overtime deduction', '13b', result.overtime.deduction]] : []),
     ['Taxable income', '15', result.taxable],
     ['Federal tax before credits', '16', result.tax],
     ['Child Tax Credit and Credit for Other Dependents', '19', result.credits.nonrefundable],
@@ -117,6 +144,11 @@ function showReview() {
     </div>
     <p class="field-help">Amounts are for 2025 federal income tax before any penalties, interest, or IRS adjustments.</p>
     <dl class="amounts">${items.map(([label, line, number]) => `<div><dt>${label} <small>Line ${line}</small></dt><dd>${money(number)}</dd></div>`).join('')}</dl>
+    ${result.overtime ? `<details>
+      <summary>How the overtime deduction was calculated</summary>
+      <p>The W-2s you entered include ${money(result.overtime.qualified)} in qualified overtime premium. Schedule 1-A applies a ${money(result.overtime.cap)} cap and an income-based reduction of ${money(result.overtime.phaseout)}, leaving a deduction of ${money(result.overtime.deduction)}. Wages and adjusted gross income still include your overtime pay.</p>
+      <p class="field-help"><a href="${overtimeSource}">IRS Schedule 1-A instructions</a></p>
+    </details>` : ''}
     <details>
       <summary>How the family credits were calculated</summary>
       <p>We used the IRS EIC table for ${Math.min(result.eicChildren, 3)} qualifying children and your filing status. Schedule 8812 starts with ${money(result.credits.maximum)} for ${result.credits.qualifying} children under 17 and ${result.credits.other} older dependents, and subtracts ${money(result.credits.phaseout)} for the income phaseout. The nonrefundable credit can only reduce your federal tax. The refundable portion uses the Schedule 8812 earnings calculation${result.credits.payrollApplies ? ' and compares it with the payroll-tax method for three or more qualifying children' : ''}.</p>
@@ -127,6 +159,7 @@ function showReview() {
       <p>Open the editable PDFs locally. Add your name, address, SSNs, and other required personal fields. Review the entries, sign the 1040, and attach W-2 copies and the schedules shown below. Joint returns require both signatures.</p>
       <div class="actions">
         <button type="button" class="button primary" data-pdf="1040">Download Form 1040 ↓</button>
+        ${result.overtime?.deduction ? '<button type="button" class="button plain" data-pdf="1a">Download Schedule 1-A ↓</button>' : ''}
         ${result.credits.nonrefundable || result.credits.refundable ? '<button type="button" class="button plain" data-pdf="8812">Download Schedule 8812 ↓</button>' : ''}
         ${result.eic && result.eicChildren ? '<button type="button" class="button plain" data-pdf="eic">Download Schedule EIC ↓</button>' : ''}
       </div>
@@ -153,6 +186,15 @@ function setSpouseFields(form) {
   spouseFields.querySelectorAll('input').forEach(control => { control.disabled = !show; });
 }
 
+function showOvertimeFields(control) {
+  const fields = control.closest('details').querySelector('[data-overtime-fields]');
+  fields.hidden = !control.value;
+  fields.querySelectorAll('input').forEach(input => {
+    input.disabled = fields.hidden;
+    input.required = !fields.hidden;
+  });
+}
+
 function capture(form) {
   const data = new FormData(form);
   if (current === 0) {
@@ -161,7 +203,8 @@ function capture(form) {
     for (const key of ['filerJan1', 'spouseJan1']) draft[key] = data.has(key);
   } else if (current === 1) {
     draft.w2s.forEach((row, i) => {
-      for (const key of Object.keys(row)) row[key] = data.get(`${key}-${i}`);
+      for (const key of [...w2Amounts, 'overtimeMethod', 'overtimeAmount']) row[key] = data.get(`${key}-${i}`) ?? '';
+      row.overtimeConfirmed = data.has(`overtimeConfirmed-${i}`);
     });
     draft.interest = data.get('interest');
   } else if (current === 2) {
@@ -174,7 +217,12 @@ function capture(form) {
 
 function calculate() {
   const optional = value => value.trim() === '' ? null : parseMoney(value);
-  const w2s = draft.w2s.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, optional(value)])));
+  const w2s = draft.w2s.map(row => ({
+    ...Object.fromEntries(w2Amounts.map(key => [key, optional(row[key])])),
+    overtime: row.overtimeMethod ? {
+      method: row.overtimeMethod, amount: optional(row.overtimeAmount), confirmed: row.overtimeConfirmed,
+    } : null,
+  }));
   const interest = draft.interest.trim() === '' ? 0 : parseMoney(draft.interest);
   return prepareReturn({
     status: draft.status, w2s, interest,
@@ -204,7 +252,10 @@ export function mountReturnWorkspace(root) {
     }
     if (current === 1) {
       reflect(form, { interest: draft.interest });
-      draft.w2s.forEach((row, i) => reflect(form, Object.fromEntries(Object.entries(row).map(([key, value]) => [`${key}-${i}`, value]))));
+      draft.w2s.forEach((row, i) => {
+        reflect(form, Object.fromEntries(Object.entries(row).map(([key, value]) => [`${key}-${i}`, value])));
+        showOvertimeFields(form.elements.namedItem(`overtimeMethod-${i}`));
+      });
     }
     if (current === 2) {
       draft.children.forEach((row, i) => reflect(form, Object.fromEntries(Object.entries(row).map(([key, value]) => [`${key}-${i}`, value]))));
@@ -225,6 +276,12 @@ export function mountReturnWorkspace(root) {
 
   root.addEventListener('change', ({ target }) => {
     if (target.name === 'status') setSpouseFields(target.form);
+    if (target.dataset.overtimeMethod !== undefined) {
+      const index = target.dataset.overtimeMethod;
+      reflect(target.form, { [`overtimeAmount-${index}`]: '', [`overtimeConfirmed-${index}`]: false });
+      showOvertimeFields(target);
+      capture(target.form);
+    }
   });
 
   root.addEventListener('submit', event => {
@@ -236,10 +293,11 @@ export function mountReturnWorkspace(root) {
       return;
     }
     if (current === 1 && (
-      draft.w2s.some(row => Object.values(row).some(value => value.trim() && parseMoney(value) === null)) ||
+      draft.w2s.some(row => w2Amounts.some(key => row[key].trim() && parseMoney(row[key]) === null) ||
+        (row.overtimeMethod && !(parseMoney(row.overtimeAmount) > 0))) ||
       (draft.interest.trim() && (parseMoney(draft.interest) === null || parseMoney(draft.interest) > 150_000))
     )) {
-      error.textContent = 'Enter amounts as dollars with up to two decimal places. This tool supports up to $1,500 of taxable bank interest.';
+      error.textContent = 'Enter amounts as dollars with up to two decimal places. Overtime entries must be greater than zero. Bank interest can be up to $1,500.';
       return;
     }
     if (current === 2) {

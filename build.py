@@ -11,6 +11,7 @@ IRS = "https://www.irs.gov/pub/irs-prior/"
 PDF_LIB = "https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/"
 PDF_ASSETS = {
     "1040.pdf": (IRS + "f1040--2025.pdf", "3d31c226df0d189ced80e039d01cf0f8820c1019681a0f0ca6264de277b7e982"),
+    "1a.pdf": (IRS + "f1040s1a--2025.pdf", "64f97b38ff4218e2f188fd55a8aab7043556687487c82bbefe0b6dd1a956ecd4"),
     "8812.pdf": (IRS + "f1040s8--2025.pdf", "6936462d67e2309d14a795aa0b88ef613cc6d79617431cfda3a2edf44aea52db"),
     "eic.pdf": (IRS + "f1040sei--2025.pdf", "b6dab52511ece16e710899542d952db578bf6c872d2580ee6760fb88ed77c4ba"),
     "pdf-lib.mjs": (PDF_LIB + "dist/pdf-lib.esm.min.js", "72c052d97b4d5d9fa6cdbdcb7ad709f03d4ddb1122390cb3afeba4d88651d969"),
