@@ -201,7 +201,7 @@ details summary { font-weight: 660; color: var(--brand); }
 
 .return-entry { grid-column: 1 / -1; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 13px; }
 .return-entry p { margin-top: 3px; }
-.return-progress { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0; margin: 0 0 12px; max-width: 840px; gap: 6px; list-style: none; }
+.return-progress { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 0; margin: 0 0 12px; max-width: 840px; gap: 6px; list-style: none; }
 .return-progress li { border: 1px solid var(--line); color: var(--muted); background: #fbfdfe; border-radius: 8px; padding: 8px; font-size: .77rem; font-weight: 650; text-align: center; }
 .return-progress [aria-current] { background: #def3eb; border-color: #a7cfc4; color: #005444; }
 .return-panel .return-choices { display: grid; gap: 8px; margin-block: 12px; }

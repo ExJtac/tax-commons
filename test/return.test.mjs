@@ -215,3 +215,82 @@ test('every W-2 needs an explicit answer and unsupported entries suppress Form 1
     assert.equal(result.lines, undefined, String(reporting));
   }
 });
+
+
+test('IRS Publication 503 allows the two-child expense limit when only one has paid care', () => {
+  // https://www.irs.gov/publications/p503, Amount of Credit, Dollar Limit.
+  const result = prepareReturn(household({
+    status: 'joint', spouse: person(1989),
+    w2s: [{ ...w2(30_000), earner: 'filer' }, { ...w2(30_000), earner: 'spouse' }],
+    children: [child(2022), child(2014)],
+    childCare: { confirmed: true, providers: [600_000], expenses: [600_000, 0] },
+  }));
+  assert.ok(!result.error, result.error);
+  assert.equal(result.care.expenseLimit, 6_000);
+  assert.equal(result.care.creditBase, 6_000);
+  assert.equal(result.care.percentage, 20);
+  assert.equal(result.lines[20], 1_200);
+});
+
+test('IRS Publication 503 uses only qualifying months for a child who turns 13', () => {
+  // $500 monthly through April for a May 1 birthday (Dollar Limit, Example 1).
+  const data = household({
+    w2s: [w2(41_000)], children: [child(2012)],
+    childCare: { confirmed: true, providers: [600_000], expenses: [200_000] },
+  });
+  const result = prepareReturn(data);
+  assert.ok(!result.error, result.error);
+  assert.equal(result.care.creditBase, 2_000);
+  assert.equal(result.care.credit, 440);
+  assert.match(prepareReturn({ ...data, children: [child(2012, { januaryFirst: true })] }).error, /under 13/);
+});
+
+test('Form 2441 applies the income table, expense cap, lower-earning spouse and available tax', () => {
+  const data = household({
+    w2s: [w2(41_000)], childCare: { confirmed: true, providers: [400_000], expenses: [400_000] },
+  });
+  for (const [income, percent] of [[15_000, 35], [15_001, 34], [41_000, 22], [41_001, 21], [43_000, 21], [43_001, 20]]) {
+    const result = prepareReturn({ ...data, w2s: [w2(income)] });
+    assert.equal(result.care.percentage, percent, String(income));
+  }
+  const joint = prepareReturn({
+    ...data, status: 'joint', spouse: person(1989),
+    w2s: [{ ...w2(2_400), earner: 'filer' }, { ...w2(47_600), earner: 'spouse' }],
+  });
+  assert.deepEqual([joint.care.cappedExpenses, joint.care.creditBase, joint.care.credit], [3_000, 2_400, 480]);
+
+  const lowTax = prepareReturn({ ...data, w2s: [w2(25_000)] });
+  assert.deepEqual([lowTax.care.beforeTaxLimit, lowTax.care.taxLimit, lowTax.lines[20]], [900, 139, 139]);
+});
+
+test('Form 2441 before Schedule 8812 can raise the refundable Child Tax Credit', () => {
+  const data = household({ w2s: [w2(41_000)] });
+  const withoutCare = prepareReturn(data);
+  const withCare = prepareReturn({
+    ...data, childCare: { confirmed: true, providers: [300_000], expenses: [300_000] },
+  });
+  // HOH, $17,375 taxable, IRS tax table $1,745, $3,000 care x 22% = $660.
+  assert.equal(withCare.tax, 1_745);
+  assert.deepEqual([withCare.lines[19], withCare.lines[20], withCare.lines[21]], [1_085, 660, 1_745]);
+  assert.deepEqual([withoutCare.lines[28], withCare.lines[28]], [455, 1_115]);
+  assert.equal(withCare.lines['27a'], withoutCare.lines['27a']);
+  assert.equal(withCare.refund - withoutCare.refund, 660);
+});
+
+test('incomplete or unsupported care claims return a filing error instead of form lines', () => {
+  const care = { confirmed: true, providers: [300_000], expenses: [300_000] };
+  const cases = [
+    [{ childCare: { ...care, confirmed: false } }, /Confirm the work-related/],
+    [{ childCare: { ...care, providers: [null] } }, /one to three qualifying care providers/],
+    [{ childCare: { ...care, expenses: [null] } }, /expense for every eligible child/],
+    [{ childCare: { ...care, providers: [299_999] } }, /cannot exceed/],
+    [{ children: [child(2015), child(2016), child(2017), child(2018)] }, /one to three qualifying children/],
+    [{ status: 'joint', spouse: person(1989) }, /Identify which spouse/],
+    [{ w2s: [{ ...w2(38_400), reporting: 'dependentCare' }] }, /Dependent care benefits/],
+  ];
+  for (const [override, message] of cases) {
+    const result = prepareReturn(household({ childCare: care, ...override }));
+    assert.match(result.error, message);
+    assert.equal(result.lines, undefined);
+  }
+});

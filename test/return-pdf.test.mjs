@@ -113,3 +113,58 @@ test('overtime deduction transfers from both pages of Schedule 1-A to Form 1040'
     }
   }
 });
+
+
+test('childcare transfers through Form 2441 and Schedule 3 to Form 1040 and Schedule 8812', {
+  skip: assets ? false : 'Build the app and set TAX_COMMONS_PDF_ASSETS to the generated return/assets directory.',
+}, async () => {
+  const { PDFDocument } = await import(pathToFileURL(resolve(assets, 'pdf-lib.mjs')));
+  const result = prepareReturn({
+    status: 'joint', filer: { year: 1990 }, spouse: { year: 1990 }, interest: 0, scopeConfirmed: true,
+    w2s: [
+      { wages: 4_500_000, withholding: 0, reporting: 'clear', earner: 'filer' },
+      { wages: 1_500_000, withholding: 0, reporting: 'clear', earner: 'spouse' },
+    ],
+    children: [
+      { year: 2022, relationship: 'Daughter', months: 12 },
+      { year: 2014, relationship: 'Son', months: 12 },
+    ],
+    childCare: { confirmed: true, providers: [500_000, 50_000, 50_000], expenses: [600_000, 0] },
+  });
+  assert.ok(!result.error, result.error);
+  const fieldName = (page, name) => `topmostSubform[0].Page${page}[0].${name}`;
+  const provider = i => `PartITable[0].BodyRow${i}[0].`;
+  const specs = {
+    2441: {
+      text: [[1, provider(1) + 'f1_6[0]', 5_000], [1, provider(3) + 'f1_14[0]', 500],
+        [1, 'Table_Line2[0].Row1[0].f1_18[0]', 6_000], [1, 'Table_Line2[0].Row2[0].f1_22[0]', 0],
+        [1, 'f1_27[0]', 6_000], [1, 'f1_28[0]', 45_000], [1, 'f1_29[0]', 15_000], [1, 'f1_30[0]', 6_000],
+        [1, 'f1_31[0]', 60_000], [1, 'f1_32[0]', 20], [1, 'f1_33[0]', 1_200],
+        [1, 'f1_34[0]', 0], [1, 'f1_35[0]', 1_200], [1, 'f1_36[0]', 2_946], [1, 'f1_37[0]', 1_200]],
+      blank: [[1, 'f1_2[0]'], [1, provider(1) + 'f1_3[0]'], [1, provider(1) + 'f1_5[0]'],
+        [1, 'Table_Line2[0].Row1[0].f1_17[0]']],
+      checked: [[1, provider(1) + 'ColD[0].c1_4[1]'], [1, provider(3) + 'ColD[0].c1_6[1]']],
+    },
+    s3: { text: [[1, 'f1_04[0]', 1_200], [1, 'f1_25[0]', 1_200]], blank: [[1, 'f1_02[0]']] },
+    1040: { text: [[2, 'f2_11[0]', 1_746], [2, 'f2_12[0]', 1_200], [2, 'f2_13[0]', 2_946]] },
+    8812: { text: [[1, 'f1_18[0]', 1_746], [1, 'f1_19[0]', 1_746], [2, 'f2_16[0]', 2_654]] },
+  };
+  for (const [kind, spec] of Object.entries(specs)) {
+    const bytes = await fillTaxPdf(PDFDocument, await readFile(resolve(assets, `${kind}.pdf`)), kind, result);
+    if (output) await writeFile(resolve(output, `childcare-${kind}.pdf`), bytes);
+    const form = (await PDFDocument.load(bytes)).getForm();
+    for (const [page, name, value] of spec.text) {
+      const field = form.getTextField(fieldName(page, name));
+      assert.equal(field.getText(), String(value), name);
+      assert.ok(field.acroField.getWidgets().every(widget => widget.getAppearances()?.normal), name);
+    }
+    for (const [page, name] of spec.blank ?? []) {
+      const field = form.getTextField(fieldName(page, name));
+      assert.equal(field.getText(), undefined, name);
+      assert.equal(field.isReadOnly(), false, name);
+    }
+    for (const [page, name] of spec.checked ?? []) {
+      assert.equal(form.getCheckBox(fieldName(page, name)).isChecked(), true, name);
+    }
+  }
+});

@@ -94,7 +94,7 @@ export function earnedIncomeCredit({ status, wages, agi, eicChildren, ageTest })
 }
 
 function age(year, januaryFirst) {
-  return RETURN_YEAR - year + Number(januaryFirst);
+  return RETURN_YEAR - year + Number(januaryFirst === true);
 }
 
 const validCents = amount => Number.isSafeInteger(amount) && amount >= 0 && amount <= 9_999_999_999;
@@ -130,6 +130,53 @@ function overtimeDeduction(w2s, status, agi) {
   return { qualified, cap, limited, threshold, aboveThreshold, phaseoutThousands, phaseout, deduction };
 }
 
+export function isChildCareAge({ year, januaryFirst }) {
+  // Form 2441 counts a child who was under 13 at any time during the tax year.
+  const ageCutoff = RETURN_YEAR - 13;
+  return year <= RETURN_YEAR && (year > ageCutoff || (year === ageCutoff && januaryFirst !== true));
+}
+
+function childCareCredit({ childCare, children, status, w2s, wages, agi, tax }) {
+  if (childCare == null) return null;
+  const { providers, expenses, confirmed } = childCare;
+  const qualifying = children.filter(isChildCareAge).length;
+  if (qualifying < 1 || qualifying > 3) {
+    return { error: 'This Form 2441 workflow supports one to three qualifying children who were under 13 during 2025.' };
+  }
+  if (confirmed !== true) return { error: 'Confirm the work-related childcare rules before claiming this credit.' };
+  if (!Array.isArray(providers) || providers.length < 1 || providers.length > 3 ||
+      providers.some(amount => !validCents(amount) || amount === 0)) {
+    return { error: 'Enter the amount paid to each of one to three qualifying care providers.' };
+  }
+  if (!Array.isArray(expenses) || expenses.length !== qualifying || !expenses.every(validCents)) {
+    return { error: 'Enter the qualifying expense for every eligible child. Enter 0 for a child with no qualifying expenses.' };
+  }
+  const claimedCents = expenses.reduce((total, amount) => total + amount, 0);
+  if (claimedCents <= 0 || claimedCents > providers.reduce((total, amount) => total + amount, 0)) {
+    return { error: 'Qualifying childcare expenses must be greater than zero and cannot exceed the total paid to the providers.' };
+  }
+
+  let filerIncome = wages;
+  let spouseIncome = wages;
+  if (status === 'joint') {
+    if (w2s.some(w2 => w2.earner !== 'filer' && w2.earner !== 'spouse')) {
+      return { error: 'Identify which spouse earned each W-2 so Form 2441 can apply both spouses’ earned income limits.' };
+    }
+    filerIncome = dollars(sum(w2s.filter(w2 => w2.earner === 'filer'), 'wages'));
+    spouseIncome = dollars(sum(w2s.filter(w2 => w2.earner === 'spouse'), 'wages'));
+  }
+  const expenseLimit = qualifying === 1 ? 3_000 : 6_000;
+  const cappedExpenses = Math.min(dollars(claimedCents), expenseLimit);
+  const creditBase = Math.min(cappedExpenses, filerIncome, spouseIncome);
+  const percentage = Math.max(20, 35 - Math.ceil(Math.max(agi - 15_000, 0) / 2_000));
+  const beforeTaxLimit = Math.round(creditBase * percentage / 100);
+  const credit = Math.min(beforeTaxLimit, tax);
+  return {
+    providers: providers.map(dollars), expenses: expenses.map(dollars), expenseLimit, cappedExpenses,
+    filerIncome, spouseIncome, creditBase, percentage, beforeTaxLimit, taxLimit: tax, credit,
+  };
+}
+
 function childCredits({ status, children, agi, tax, eic, w2s, wages }) {
   const qualifying = children.filter(child => child.ctc).length;
   const other = children.length - qualifying;
@@ -152,14 +199,14 @@ function childCredits({ status, children, agi, tax, eic, w2s, wages }) {
   const payrollMethod = Math.max(payroll - eic, 0);
   const refundable = Math.min(smallerCap, Math.max(wageMethod, payrollMethod));
   return {
-    qualifying, other, threshold, phaseoutBase, phaseout, maximum, potential, nonrefundable,
+    qualifying, other, threshold, phaseoutBase, phaseout, maximum, potential, nonrefundable, taxLimit: tax,
     unused, refundableCap, smallerCap, wagesAboveMinimum, wageMethod, payrollApplies,
     payroll, payrollMethod, refundable,
   };
 }
 
 export function prepareReturn(input) {
-  const { status, w2s, interest, children: dependents, scopeConfirmed, filer, spouse } = input;
+  const { status, w2s, interest, children: dependents, childCare, scopeConfirmed, filer, spouse } = input;
   if (scopeConfirmed !== true) return { error: 'Review every scope item to confirm this return fits the supported cases.' };
   if (!Object.hasOwn(RETURN_STATUSES, status)) return { error: 'Choose a supported filing status.' };
   const taxpayers = status === 'joint' ? [filer, spouse] : [filer];
@@ -206,21 +253,26 @@ export function prepareReturn(input) {
   const eicChildren = children.length;
   const ageTest = taxpayers.some(person => age(person.year, person.januaryFirst) >= 25);
   const eic = earnedIncomeCredit({ status, wages, agi, eicChildren, ageTest });
-  const credits = childCredits({ status, children, agi, tax, eic, w2s, wages });
+  const care = childCareCredit({ childCare, children, status, w2s, wages, agi, tax });
+  if (care?.error) return care;
+  const careCredit = care?.credit ?? 0;
+  // Schedule 8812 Credit Limit Worksheet A subtracts Schedule 3, line 2 first.
+  const credits = childCredits({ status, children, agi, tax: tax - careCredit, eic, w2s, wages });
   if (credits.error) return credits;
 
-  const totalTax = tax - credits.nonrefundable;
+  const nonrefundableCredits = credits.nonrefundable + careCredit;
+  const totalTax = tax - nonrefundableCredits;
   const refundableCredits = eic + credits.refundable;
   const payments = withholding + refundableCredits;
   const refund = Math.max(payments - totalTax, 0);
   const due = Math.max(totalTax - payments, 0);
   return {
-    status, children, credits, wages, taxableInterest, agi, deduction, overtime, taxable, tax, eic, eicChildren,
+    status, children, credits, care, wages, taxableInterest, agi, deduction, overtime, taxable, tax, eic, eicChildren,
     withholding, totalTax, refundableCredits, payments, refund, due,
     lines: {
       '1a': wages, '1z': wages, '2b': taxableInterest, 9: agi, '11a': agi, '11b': agi,
       '12e': deduction, '13b': additionalDeduction, 14: totalDeductions, 15: taxable, 16: tax, 18: tax, 19: credits.nonrefundable,
-      21: credits.nonrefundable, 22: totalTax, 24: totalTax, '25a': withholding, '25d': withholding,
+      20: careCredit, 21: nonrefundableCredits, 22: totalTax, 24: totalTax, '25a': withholding, '25d': withholding,
       '27a': eic, 28: credits.refundable, 32: refundableCredits, 33: payments, 34: refund, '35a': refund, 37: due,
     },
   };

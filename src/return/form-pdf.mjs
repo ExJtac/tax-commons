@@ -1,7 +1,7 @@
 const prefix = (page, field) => `topmostSubform[0].Page${page}[0].${field}`;
 const pageOne = Object.freeze({ '1a': 47, '1z': 57, '2b': 59, 9: 73, '11a': 75 });
 const pageTwo = Object.freeze({
-  '11b': 1, '12e': 2, '13b': 4, 14: 5, 15: 6, 16: 8, 18: 10, 19: 11, 21: 13, 22: 14, 24: 16,
+  '11b': 1, '12e': 2, '13b': 4, 14: 5, 15: 6, 16: 8, 18: 10, 19: 11, 20: 12, 21: 13, 22: 14, 24: 16,
   '25a': 17, '25d': 20, '27a': 23, 28: 24, 32: 28, 33: 29, 34: 30, '35a': 31, 37: 35,
 });
 const statuses = {
@@ -66,7 +66,7 @@ function fill8812(form, result) {
   const entries = {
     3: result.agi, 8: result.agi, 9: c.qualifying, 10: c.qualifying * 2_200,
     12: c.other * 500, 13: c.maximum, 14: c.threshold, 15: c.phaseoutBase,
-    16: c.phaseout, 17: c.potential, 18: result.tax, 19: c.nonrefundable,
+    16: c.phaseout, 17: c.potential, 18: c.taxLimit, 19: c.nonrefundable,
   };
   for (const [field, value] of Object.entries(entries)) set(form, 1, `f1_${field}[0]`, value);
   set(form, 1, 'Line6ReadOrder[0].f1_11[0]', c.other);
@@ -111,9 +111,34 @@ function fillEic(form, result) {
   }
 }
 
+function fill2441(form, result) {
+  const care = result.care;
+  for (const [index, amount] of care.providers.entries()) {
+    const row = `PartITable[0].BodyRow${index + 1}[0].`;
+    set(form, 1, `${row}f1_${6 + index * 4}[0]`, amount);
+    check(form, 1, `${row}ColD[0].c1_${4 + index}[1]`); // No household employee.
+  }
+  for (const [index, amount] of care.expenses.entries()) {
+    set(form, 1, `Table_Line2[0].Row${index + 1}[0].f1_${18 + index * 4}[0]`, amount);
+  }
+  const fields = {
+    27: care.cappedExpenses, 28: care.filerIncome, 29: care.spouseIncome,
+    30: care.creditBase, 31: result.agi, 32: care.percentage, 33: care.beforeTaxLimit,
+    34: 0, 35: care.beforeTaxLimit, 36: care.taxLimit, 37: care.credit,
+  };
+  for (const [field, value] of Object.entries(fields)) set(form, 1, `f1_${field}[0]`, value);
+}
+
+function fillSchedule3(form, result) {
+  set(form, 1, 'f1_04[0]', result.care.credit); // Line 2 from Form 2441.
+  set(form, 1, 'f1_25[0]', result.lines[20]); // Line 8 to Form 1040.
+}
+
 const forms = {
   '1040': { title: 'Form-1040', fill: fill1040 },
   '1a': { title: 'Schedule-1-A', fill: fill1a },
+  '2441': { title: 'Form-2441', fill: fill2441 },
+  s3: { title: 'Schedule-3', fill: fillSchedule3 },
   '8812': { title: 'Schedule-8812', fill: fill8812 },
   eic: { title: 'Schedule-EIC', fill: fillEic },
 };
