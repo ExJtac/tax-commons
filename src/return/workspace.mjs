@@ -15,14 +15,14 @@ const scope = {
   home: ['U.S. residency and Social Security numbers', 'You and your spouse on a joint return were U.S. citizens or resident aliens all year, had your main home in the U.S. for more than half of 2025, and had work-valid SSNs by the due date, including extensions.'],
   deductions: ['Standard deduction', 'You (and your spouse, if filing jointly) were under 65, were not blind, and could not be claimed as a dependent or as another person’s qualifying child. You use the standard deduction. Qualified overtime is supported. Tips, car loan interest, and other special deductions need a different filing option.'],
   income: ['Ordinary employee wages', 'Your income was regular W-2 wages plus, optionally, up to $1,500 of simple U.S. bank interest. No special W-2 income such as statutory employee wages or combat pay, other income, digital asset activity requiring a Yes answer, or reasons to file Schedule B.'],
-  other: ['No other credits, taxes, or payments to report', 'No Marketplace coverage, dependent-care FSA carryover, education or retirement savings credits, other adjustments, estimated or extension payments, prior credit disallowance, excess Social Security withholding, or other taxes such as Additional Medicare Tax. Supported childcare expenses are covered in a later step.'],
+  other: ['No other credits, taxes, or payments to report', 'No Marketplace coverage, dependent-care benefits carried into 2025 from an earlier year, education or retirement savings credits, other adjustments, estimated or extension payments, prior credit disallowance, excess Social Security withholding, or other taxes such as Additional Medicare Tax. Supported childcare expenses are covered in a later step.'],
 };
-const w2Amounts = ['wages', 'withholding', 'socialSecurity', 'medicare'];
+const w2Amounts = ['wages', 'withholding', 'socialSecurity', 'medicare', 'careBenefits'];
 const w2Row = () => ({
-  wages: '', withholding: '', socialSecurity: '', medicare: '',
+  wages: '', withholding: '', socialSecurity: '', medicare: '', careBenefits: '',
   reporting: '', earner: '', overtimeMethod: '', overtimeAmount: '', overtimeConfirmed: false,
 });
-const childRow = () => ({ year: '', relationship: '', months: '', student: false, januaryFirst: false, eligible: false, careExpense: '' });
+const childRow = () => ({ year: '', relationship: '', months: '', student: false, januaryFirst: false, eligible: false, careExpense: '', coveredExpense: '' });
 
 let current;
 let draft;
@@ -35,6 +35,7 @@ export function resetReturnWorkspace() {
     status: '', filerYear: '', filerJan1: false, spouseYear: '', spouseJan1: false, scope: {},
     w2s: [w2Row()], interest: '', children: [],
     careChoice: '', careConfirmed: false, careProviders: [''],
+    planConfirmed: false, planMaximum: '', unusedBenefits: '',
   };
   result = null;
 }
@@ -80,13 +81,14 @@ function overtimeFields(row, index) {
 
 function incomeForm() {
   return `<h2>Enter your W-2s</h2>
-    <p class="field-help">Add one row per 2025 W-2, including your spouse’s forms for a joint return. Use 0 when box 2 is blank.</p>
+    <p class="field-help">Add one row per 2025 W-2, including your spouse’s forms for a joint return. Use 0 for a blank Box 2 or Box 10.</p>
     ${draft.w2s.map((row, i) => `<fieldset class="return-set">
       <legend>W-2 ${i + 1}</legend>
       <div class="choice-grid">${amountInput(`wages-${i}`, 'Box 1 · Wages', true)}
       ${amountInput(`withholding-${i}`, 'Box 2 · Federal income tax withheld', true)}</div>
-      ${select(`reporting-${i}`, 'Check for entries that need separate handling', Object.entries(W2_REPORTING_OPTIONS).map(([key, item]) => [key, item.label]))}
-      <p class="field-help">Check boxes 8, 10, 12, and 13. For boxes 8 and 10, choose the entry only if it shows an amount above zero. If several entries apply, choose any one.</p>
+      ${amountInput(`careBenefits-${i}`, 'Box 10 · Dependent care benefits', true)}
+      ${select(`reporting-${i}`, 'Check for entries that need separate handling', Object.entries(W2_REPORTING_OPTIONS).filter(([key]) => key !== 'dependentCare').map(([key, item]) => [key, item.label]))}
+      <p class="field-help">Check boxes 8, 12, and 13. For box 8, choose the entry only if it shows an amount above zero. If several entries apply, choose any one.</p>
       <p class="error" role="alert" data-reporting-error></p>
       <p class="field-help" data-reporting-help hidden><span data-reporting-reference hidden><a data-reporting-source>IRS guidance for this W-2 entry</a> · </span><a href="${volunteerHelp}">Find free tax help</a></p>
       <details ${row.socialSecurity || row.medicare ? 'open' : ''}>
@@ -128,36 +130,52 @@ function careChildren() {
   return draft.children.flatMap((child, index) => isChildCareAge({ ...child, year: Number(child.year) }) ? [index] : []);
 }
 
+function hasCareBenefits() {
+  return draft.w2s.some(row => parseMoney(row.careBenefits) > 0);
+}
+
 function childcareForm() {
   const eligible = careChildren();
+  const benefits = hasCareBenefits();
   return `<h2>Childcare you paid for in 2025</h2>
     <p class="field-help">The child and dependent care credit may lower your federal tax if you paid for care so you could work or look for work. For a joint return, this generally applies to both spouses. <a href="${careSource}">IRS childcare eligibility and expense examples</a></p>
-    ${select('careChoice', 'Did you pay for work-related care for a child?', [
-      ['no', 'No'], ['yes', 'Yes'], ['unsure', 'I’m not sure whether my care qualifies'],
-    ])}
-    <fieldset class="return-set" data-care-fields hidden disabled>
-      <legend>Work-related childcare credit</legend>
+    ${benefits
+      ? '<p class="notice">You entered dependent care benefits in W-2 Box 10. Complete Form 2441 even if you receive no childcare credit.</p>'
+      : select('careChoice', 'Did you pay for work-related care for a child?', [
+        ['no', 'No'], ['yes', 'Yes'], ['unsure', 'I’m not sure whether my care qualifies'],
+      ])}
+    <fieldset class="return-set" data-care-fields${benefits ? '' : ' hidden disabled'}>
+      <legend>Work-related childcare${benefits ? ' and employer benefits' : ' credit'}</legend>
       ${eligible.length < 1 || eligible.length > 3
         ? `<p class="notice">This workflow can claim the credit for one to three qualifying children who were under 13 during 2025. Use <a href="${volunteerHelp}">free IRS tax help</a> for other situations.</p>`
-        : `<p class="field-help">Use care provided and paid for in 2025, while the child was under 13 and qualified. Count eligible preschool, daycare, or before- and after-school care. Exclude kindergarten or higher tuition, overnight camps, and reimbursed expenses.</p>
-      ${checkbox('careConfirmed', 'My childcare claim fits these rules', 'The care allowed me, and my spouse on a joint return, to work or look for work. Neither of us needs special earnings rules for a student, disability, a spouse’s death, or living apart. We received no employer care benefits or dependent-care FSA carryover. We used at most three providers. No provider was a household employee, my spouse, the child’s parent, my dependent, or my child under 19 at year end. I can complete each provider’s required information on the PDF.')}
-      <p class="field-help">List each provider you paid. Enter only dollar amounts here. Add names, addresses, and required tax IDs in the downloaded form.</p>
+        : `<p class="field-help">Use care provided and paid for in 2025, while the child was under 13 and qualified. Count eligible preschool, daycare, or before- and after-school care. Exclude kindergarten or higher tuition, overnight camps, and expenses paid or reimbursed by a state agency.</p>
+      ${checkbox('careConfirmed', 'My childcare fits these rules', 'The care allowed me, and my spouse on a joint return, to work or look for work. Neither of us needs special earnings rules for a student, disability, a spouse’s death, or living apart. We used at most three providers. No provider was a household employee, my spouse, the child’s parent, my dependent, or my child under 19 at year end. I can complete each provider’s required information on the PDF.')}
+      ${benefits ? `<div class="return-set">
+        ${checkbox('planConfirmed', 'My employer benefits fit these rules', 'Only one W-2 shows an amount in Box 10. None of that amount was included in Box 1. We used a qualified employer plan, with no amounts carried into 2025 or care furnished or arranged by our employer. The eligible costs were incurred and paid during 2025.')}
+        <p class="field-help">Use your benefits statement or ask your employer to confirm the plan limit and any Box 10 amount already in taxable wages. If the plan’s limit was lower than $5,000, enter the lower amount.</p>
+        ${amountInput('planMaximum', 'Maximum exclusion allowed by your 2025 employer plan', true)}
+        ${amountInput('unusedBenefits', '2025 benefits forfeited or allowed to carry into 2026', true)}
+        <p class="field-help">Enter 0 if none. Keep benefits you still expect to receive for 2025 expenses out of this field.</p>
+      </div>` : ''}
+      <p class="field-help">List each care provider. ${benefits ? 'Include amounts you paid and amounts your employer paid directly to an independent provider. Count each payment once.' : 'Enter the total you paid.'} Enter dollar amounts here and add the provider names, addresses, and required tax IDs in the downloaded form.</p>
       ${draft.careProviders.map((_, i) => `<div class="return-set">
         ${amountInput(`careProvider-${i}`, `Amount paid to provider ${i + 1}`, true)}
         ${i ? `<button class="button plain return-remove" type="button" data-remove-provider="${i}">Remove provider ${i + 1}</button>` : ''}
       </div>`).join('')}
       ${draft.careProviders.length < 3 ? '<button class="button plain" type="button" data-action="add-provider">Add another care provider</button>' : ''}
-      <p class="field-help">If you have more than three providers, use <a href="${volunteerHelp}">free IRS tax help</a>. Enter each eligible child’s own expenses below. Use 0 if you had none for that child.</p>
+      <p class="field-help">If you have more than three providers, use <a href="${volunteerHelp}">free IRS tax help</a>. Enter each eligible child’s own expenses below${benefits ? ' before subtracting employer payments or FSA reimbursements' : ''}. Use 0 for a child with no expenses.</p>
       ${eligible.map(i => amountInput(`careExpense-${i}`, `Qualifying expenses for Child ${i + 1}`, true)).join('')}
+      ${benefits && eligible.length > 1 ? `<p class="field-help">If there is an exclusion and a credit after the exclusion, match the excluded benefits to each child’s expenses using your provider records. You can leave these fields blank to see the total exclusion you need to allocate.</p>
+        ${eligible.map(i => amountInput(`coveredExpense-${i}`, `Excluded benefits that paid for Child ${i + 1}`)).join('')}` : ''}
       ${draft.status === 'joint' ? `<p class="field-help">Choose whose name appears on each W-2. The IRS limits the expenses by the lower-earning spouse’s pay.</p>
         ${draft.w2s.map((_, i) => select(`earner-${i}`, `Who earned W-2 ${i + 1}?`, [['filer', 'You'], ['spouse', 'Your spouse']])).join('')}` : ''}`}
     </fieldset>
-    <p class="field-help">Employer benefits, prior-year expenses, household employees, and other special situations use additional IRS rules. <a href="${volunteerHelp}">Find free tax help</a>.</p>`;
+    <p class="field-help">Benefits already included in Box 1, prior-year expenses, household employees, and other special situations use additional IRS rules. <a href="${volunteerHelp}">Find free tax help</a>.</p>`;
 }
 
 function showCareFields(form) {
   const fields = form.querySelector('[data-care-fields]');
-  fields.hidden = form.elements.careChoice.value !== 'yes';
+  fields.hidden = !hasCareBenefits() && form.elements.careChoice.value !== 'yes';
   fields.disabled = fields.hidden;
 }
 
@@ -167,6 +185,7 @@ function showReview() {
       <div class="actions"><button class="button primary" type="button" data-action="edit-income">Review W-2 amounts</button><button type="button" class="button plain" data-action="edit-scope">Review filing details</button><button class="button plain" type="button" data-action="edit-children">Review children</button><button class="button plain" type="button" data-action="back">Review childcare</button></div>`;
   }
   const items = [
+    ...(result.care?.benefits ? [['Taxable dependent care benefits', '1e', result.care.benefits.taxable]] : []),
     ['Adjusted gross income', '11b', result.agi],
     ['Standard deduction', '12e', result.deduction],
     ...(result.overtime ? [['Qualified overtime deduction', '13b', result.overtime.deduction]] : []),
@@ -196,7 +215,8 @@ function showReview() {
     </details>` : ''}
     ${result.care ? `<details>
       <summary>How the childcare credit was calculated</summary>
-      <p>Form 2441 allowed up to ${money(result.care.expenseLimit)} in expenses, with an additional limit based on earned income. Your credit calculation used ${money(result.care.creditBase)} in expenses at ${result.care.percentage}%. The credit can reduce federal tax before the Child Tax Credit, up to ${money(result.care.taxLimit)} of available tax.</p>
+      ${result.care.benefits ? `<p>Form 2441 excludes ${money(result.care.benefits.excluded)} of your employer benefits and adds ${money(result.care.benefits.taxable)} to federal wages. The excluded benefits reduce both your eligible expenses and the dollar limit for the credit.</p>` : ''}
+      <p>Form 2441 allowed up to ${money(result.care.remainingLimit)} in expenses after its dollar limit, with an additional limit based on earned income. Your credit calculation used ${money(result.care.creditBase)} in expenses at ${result.care.percentage}%. The credit can reduce federal tax before the Child Tax Credit, up to ${money(result.care.taxLimit)} of available tax.</p>
       <p class="field-help"><a href="${irs}/instructions/i2441">IRS Form 2441 instructions</a></p>
     </details>` : ''}
     <details>
@@ -207,12 +227,14 @@ function showReview() {
     <section class="return-downloads" aria-labelledby="return-download-heading">
       <h2 id="return-download-heading">Download your 2025 federal forms</h2>
       <p>Open the editable PDFs locally. Add your name, address, SSNs, and other required personal fields. Review the entries, sign the 1040, and attach W-2 copies and the schedules shown below. Joint returns require both signatures.</p>
-      ${result.care?.credit ? '<p>On Form 2441, add your providers’ names, addresses, and required tax IDs. Add your eligible children’s names and SSNs in the same order you entered their expenses.</p>' : ''}
+      ${result.care?.credit || result.care?.benefits ? '<p>On Form 2441, add your providers’ names, addresses, and required tax IDs.</p>' : ''}
+      ${result.care?.credit ? '<p>Add your eligible children’s names and SSNs on Form 2441 in the same order you entered their expenses.</p>' : ''}
       <div class="actions">
         <button type="button" class="button primary" data-pdf="1040">Download Form 1040 ↓</button>
         ${result.overtime?.deduction ? '<button type="button" class="button plain" data-pdf="1a">Download Schedule 1-A ↓</button>' : ''}
         ${result.credits.nonrefundable || result.credits.refundable ? '<button type="button" class="button plain" data-pdf="8812">Download Schedule 8812 ↓</button>' : ''}
-        ${result.care?.credit ? '<button type="button" class="button plain" data-pdf="2441">Download Form 2441 ↓</button><button type="button" class="button plain" data-pdf="s3">Download Schedule 3 ↓</button>' : ''}
+        ${result.care?.credit || result.care?.benefits ? '<button type="button" class="button plain" data-pdf="2441">Download Form 2441 ↓</button>' : ''}
+        ${result.care?.credit ? '<button type="button" class="button plain" data-pdf="s3">Download Schedule 3 ↓</button>' : ''}
         ${result.eic && result.eicChildren ? '<button type="button" class="button plain" data-pdf="eic">Download Schedule EIC ↓</button>' : ''}
       </div>
       <p class="field-help"><a href="${instructions}">Review IRS filing instructions</a> · <a href="${irs}/filing/where-to-file-paper-tax-returns-with-or-without-a-payment">Where to mail your return</a></p>
@@ -265,11 +287,19 @@ function capture(form) {
       for (const key of ['student', 'januaryFirst', 'eligible']) row[key] = data.has(`${key}-${i}`);
     });
   } else if (current === 3) {
-    draft.careChoice = data.get('careChoice');
-    if (draft.careChoice !== 'yes' || form.querySelector('[data-care-fields]').disabled) return;
+    if (data.has('careChoice')) draft.careChoice = data.get('careChoice');
+    if (form.querySelector('[data-care-fields]').disabled) return;
     draft.careConfirmed = data.has('careConfirmed');
+    if (hasCareBenefits()) {
+      draft.planConfirmed = data.has('planConfirmed');
+      draft.planMaximum = data.get('planMaximum') ?? draft.planMaximum;
+      draft.unusedBenefits = data.get('unusedBenefits') ?? draft.unusedBenefits;
+    }
     draft.careProviders = draft.careProviders.map((value, i) => data.get(`careProvider-${i}`) ?? value);
-    draft.children.forEach((row, i) => { row.careExpense = data.get(`careExpense-${i}`) ?? row.careExpense; });
+    draft.children.forEach((row, i) => {
+      row.careExpense = data.get(`careExpense-${i}`) ?? row.careExpense;
+      row.coveredExpense = data.get(`coveredExpense-${i}`) ?? row.coveredExpense;
+    });
     draft.w2s.forEach((row, i) => { row.earner = data.get(`earner-${i}`) ?? row.earner; });
   }
 }
@@ -279,6 +309,7 @@ function calculate() {
   const w2s = draft.w2s.map(row => ({
     ...Object.fromEntries(w2Amounts.map(key => [key, optional(row[key])])),
     reporting: row.reporting, earner: row.earner,
+    careBenefits: row.careBenefits.trim() === '' ? 0 : parseMoney(row.careBenefits),
     overtime: row.overtimeMethod ? {
       method: row.overtimeMethod, amount: optional(row.overtimeAmount), confirmed: row.overtimeConfirmed,
     } : null,
@@ -286,10 +317,14 @@ function calculate() {
   const interest = draft.interest.trim() === '' ? 0 : parseMoney(draft.interest);
   return prepareReturn({
     status: draft.status, w2s, interest,
-    childCare: draft.careChoice === 'yes' ? {
+    childCare: hasCareBenefits() || draft.careChoice === 'yes' ? {
       confirmed: draft.careConfirmed,
       providers: draft.careProviders.map(parseMoney),
       expenses: careChildren().map(i => parseMoney(draft.children[i].careExpense)),
+      planConfirmed: draft.planConfirmed,
+      planMaximum: parseMoney(draft.planMaximum),
+      unusedBenefits: parseMoney(draft.unusedBenefits),
+      coveredExpenses: careChildren().map(i => parseMoney(draft.children[i].coveredExpense)),
     } : null,
     filer: { year: Number(draft.filerYear), januaryFirst: draft.filerJan1 },
     spouse: { year: Number(draft.spouseYear), januaryFirst: draft.spouseJan1 },
@@ -326,9 +361,14 @@ export function mountReturnWorkspace(root) {
       draft.children.forEach((row, i) => reflect(form, Object.fromEntries(Object.entries(row).map(([key, value]) => [`${key}-${i}`, value]))));
     }
     if (current === 3) {
-      reflect(form, { careChoice: draft.careChoice, careConfirmed: draft.careConfirmed });
+      reflect(form, {
+        careChoice: draft.careChoice, careConfirmed: draft.careConfirmed, planConfirmed: draft.planConfirmed,
+        planMaximum: draft.planMaximum, unusedBenefits: draft.unusedBenefits,
+      });
       draft.careProviders.forEach((amount, i) => reflect(form, { [`careProvider-${i}`]: amount }));
-      draft.children.forEach((row, i) => reflect(form, { [`careExpense-${i}`]: row.careExpense }));
+      draft.children.forEach((row, i) => reflect(form, {
+        [`careExpense-${i}`]: row.careExpense, [`coveredExpense-${i}`]: row.coveredExpense,
+      }));
       draft.w2s.forEach((row, i) => reflect(form, { [`earner-${i}`]: row.earner }));
       showCareFields(form);
     }
@@ -343,6 +383,7 @@ export function mountReturnWorkspace(root) {
   }
 
   root.addEventListener('input', ({ target }) => {
+    if (target.name.startsWith('careBenefits-')) draft.planConfirmed = false;
     if (target.form) capture(target.form);
   });
 
@@ -397,7 +438,7 @@ export function mountReturnWorkspace(root) {
       return;
     }
     if (current === 3) {
-      if (draft.careChoice === 'unsure') {
+      if (!hasCareBenefits() && draft.careChoice === 'unsure') {
         error.textContent = 'Use the linked IRS childcare guidance or free tax help to check your situation before preparing a return.';
         return;
       }

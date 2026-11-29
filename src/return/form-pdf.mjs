@@ -1,5 +1,5 @@
 const prefix = (page, field) => `topmostSubform[0].Page${page}[0].${field}`;
-const pageOne = Object.freeze({ '1a': 47, '1z': 57, '2b': 59, 9: 73, '11a': 75 });
+const pageOne = Object.freeze({ '1a': 47, '1e': 51, '1z': 57, '2b': 59, 9: 73, '11a': 75 });
 const pageTwo = Object.freeze({
   '11b': 1, '12e': 2, '13b': 4, 14: 5, 15: 6, 16: 8, 18: 10, 19: 11, 20: 12, 21: 13, 22: 14, 24: 16,
   '25a': 17, '25d': 20, '27a': 23, 28: 24, 32: 28, 33: 29, 34: 30, '35a': 31, 37: 35,
@@ -77,7 +77,7 @@ function fill8812(form, result) {
   if (!c.refundableCap) return;
   const partTwo = {
     3: c.qualifying, 4: c.refundableCap, 5: c.smallerCap,
-    6: result.wages, 9: c.wageMethod, 16: c.refundable,
+    6: result.lines['1z'], 9: c.wageMethod, 16: c.refundable,
   };
   if (c.wagesAboveMinimum) partTwo[8] = c.wagesAboveMinimum;
   if (c.payrollApplies) {
@@ -118,6 +118,22 @@ function fill2441(form, result) {
     set(form, 1, `${row}f1_${6 + index * 4}[0]`, amount);
     check(form, 1, `${row}ColD[0].c1_${4 + index}[1]`); // No household employee.
   }
+  if (care.benefits) {
+    const b = care.benefits;
+    const fields = {
+      1: b.reported, 2: 0, 3: b.unused, 4: b.available, 6: b.availableExpenses,
+      7: b.filerWages, 8: b.spouseWages, 9: b.earnedLimit, 10: b.maximum, 11: 0,
+      12: b.available, 13: 0, 14: b.excluded, 15: b.taxable,
+    };
+    if (care.credit) {
+      Object.assign(fields, { 16: care.expenseLimit, 17: b.excluded, 18: care.remainingLimit,
+        19: care.remainingExpenses, 20: care.cappedExpenses });
+    }
+    for (const [field, value] of Object.entries(fields)) set(form, 2, `f2_${field}[0]`, value);
+    set(form, 2, 'Line16_ReadOrder[0].f2_5[0]', b.qualifiedExpenses);
+    check(form, 2, 'c2_1[0]'); // Line 22 No. The benefits come from a W-2.
+  }
+  if (!care.credit) return;
   for (const [index, amount] of care.expenses.entries()) {
     set(form, 1, `Table_Line2[0].Row${index + 1}[0].f1_${18 + index * 4}[0]`, amount);
   }

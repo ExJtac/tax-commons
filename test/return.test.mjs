@@ -181,7 +181,7 @@ test('unsupported or unconfirmed overtime fails closed', () => {
   }
 });
 
-test('the IRS Form 2441 Box 10 example stops a return even when the filer claims no childcare credit', () => {
+test('Box 10 benefits stop a return when Form 2441 details are missing', () => {
   // IRS 2025 Instructions for Form 2441, line 16 example: $2,000 paid by the employer
   // and $900 of qualifying expenses. The return cannot be prepared from Box 1 alone.
   const data = household({
@@ -190,6 +190,9 @@ test('the IRS Form 2441 Box 10 example stops a return even when the filer claims
   });
   const result = prepareReturn(data);
   assert.match(result.error, /W-2 2: Dependent care benefits.*Form 2441/);
+  const incomplete = prepareReturn({ ...data, w2s: [data.w2s[0], { ...w2(10_000), careBenefits: 200_000 }] });
+  assert.match(incomplete.error, /Complete Form 2441/);
+  assert.equal(incomplete.lines, undefined);
   assert.equal(result.w2Index, 1);
   assert.match(result.source, /irs\.gov\/instructions\/i2441/);
   assert.equal(result.lines, undefined);
@@ -291,6 +294,103 @@ test('incomplete or unsupported care claims return a filing error instead of for
   for (const [override, message] of cases) {
     const result = prepareReturn(household({ childCare: care, ...override }));
     assert.match(result.error, message);
+    assert.equal(result.lines, undefined);
+  }
+});
+
+
+test('IRS Form 2441 line 16 example adds unused cash benefits to federal wages and family credit income', () => {
+  // The IRS provides the $2,000 payment and $900 qualifying expenses. For the
+  // remaining return use a synthetic HOH W-2 and the published tax and EIC tables.
+  const result = prepareReturn(household({
+    w2s: [{ ...w2(38_400), careBenefits: 200_000 }],
+    childCare: { confirmed: true, planConfirmed: true, planMaximum: 500_000, unusedBenefits: 0,
+      providers: [90_000], expenses: [90_000] },
+  }));
+  assert.equal(result.care.benefits.excluded, 900);
+  assert.equal(result.care.benefits.taxable, 1_100);
+  assert.deepEqual([result.lines['1a'], result.lines['1e'], result.lines['1z'], result.lines['11a']], [38_400, 1_100, 39_500, 39_500]);
+  assert.deepEqual([result.lines[16], result.lines[20], result.lines['27a'], result.lines[28], result.refund],
+    [1_588, 0, 1_743, 612, 2_355]);
+  assert.equal(result.credits.wagesAboveMinimum, 37_000);
+});
+
+test('Publication 503 examples apply the exclusion to the expenses and the childcare credit limit', () => {
+  // George paid $2,900, the employer paid the provider another $1,000.
+  const george = prepareReturn(household({
+    w2s: [{ ...w2(24_000), careBenefits: 100_000 }], children: [child(2021)],
+    childCare: { confirmed: true, planConfirmed: true, planMaximum: 500_000, unusedBenefits: 0,
+      providers: [390_000], expenses: [390_000] },
+  }));
+  assert.deepEqual([george.care.benefits.excluded, george.care.remainingLimit, george.care.creditBase], [1_000, 2_000, 2_000]);
+  assert.deepEqual(george.care.expenses, [2_900]);
+  assert.equal(george.care.beforeTaxLimit, 600);
+
+  // Randall and his wife have $6,000 in expenses with $5,000 of benefits.
+  const joint = household({
+    status: 'joint', spouse: person(1989), children: [child(2023), child(2021)],
+    w2s: [{ ...w2(45_000), careBenefits: 500_000, earner: 'filer' }, { ...w2(15_000), earner: 'spouse' }],
+    childCare: { confirmed: true, planConfirmed: true, planMaximum: 500_000, unusedBenefits: 0,
+      providers: [600_000], expenses: [350_000, 250_000], coveredExpenses: [350_000, 150_000] },
+  });
+  const randall = prepareReturn(joint);
+  assert.deepEqual([randall.care.benefits.excluded, randall.care.remainingLimit, randall.care.creditBase], [5_000, 1_000, 1_000]);
+  assert.deepEqual(randall.care.expenses, [0, 1_000]);
+  assert.equal(randall.lines[20], 200);
+  assert.match(prepareReturn({ ...joint, childCare: { ...joint.childCare, coveredExpenses: [null, null] } }).error,
+    /excluded \$5,000 of benefits/);
+  const noTax = prepareReturn({
+    ...joint, w2s: [{ ...joint.w2s[0], wages: 1_000_000 }, { ...joint.w2s[1], wages: 1_000_000 }],
+    childCare: { ...joint.childCare, coveredExpenses: [] },
+  });
+  assert.equal(noTax.care.benefits.excluded, 5_000);
+  assert.equal(noTax.lines[20], 0);
+});
+
+test('Form 2441 line 14 prevents forfeited benefits from being taxed or excluded', () => {
+  // $5,000 from Box 10 minus the $50 forfeiture or approved carryforward.
+  const result = prepareReturn(household({
+    w2s: [{ ...w2(41_000), careBenefits: 500_000 }],
+    childCare: { confirmed: true, planConfirmed: true, planMaximum: 500_000, unusedBenefits: 5_000,
+      providers: [495_000], expenses: [495_000] },
+  }));
+  assert.deepEqual([result.care.benefits.reported, result.care.benefits.unused, result.care.benefits.available,
+    result.care.benefits.excluded, result.lines['1e']], [5_000, 50, 4_950, 4_950, 0]);
+  assert.equal(result.lines[20], 0);
+});
+
+test('Form 2441 applies a lower plan limit and each spouse’s earned income', () => {
+  const data = household({
+    status: 'joint', spouse: person(1989),
+    w2s: [{ ...w2(36_000), careBenefits: 400_000, earner: 'filer' }, { ...w2(2_400), earner: 'spouse' }],
+    childCare: { confirmed: true, planConfirmed: true, planMaximum: 350_000, unusedBenefits: 0,
+      providers: [500_000], expenses: [500_000] },
+  });
+  const lowEarner = prepareReturn(data);
+  assert.equal(lowEarner.care.benefits.excluded, 2_400);
+  assert.deepEqual([lowEarner.care.filerIncome, lowEarner.care.spouseIncome, lowEarner.lines['1e']], [37_600, 2_400, 1_600]);
+  const lowerPlan = prepareReturn({
+    ...data, w2s: [data.w2s[0], { ...w2(5_000), earner: 'spouse' }],
+  });
+  assert.equal(lowerPlan.care.benefits.excluded, 3_500);
+  assert.equal(lowerPlan.lines['1e'], 500);
+});
+
+test('unsupported Box 10 cases stop without generating a return', () => {
+  const form = { ...w2(41_000), careBenefits: 200_000 };
+  const childCare = { confirmed: true, planConfirmed: true, planMaximum: 500_000, unusedBenefits: 0,
+    providers: [900_000], expenses: [900_000] };
+  const data = household({ w2s: [form], childCare });
+  for (const [input, reason] of [
+    [{ ...data, w2s: [{ ...form, careBenefits: null }] }, /valid dependent care benefits/],
+    [{ ...data, childCare: { ...childCare, planConfirmed: false } }, /Confirm the employer plan/],
+    [{ ...data, w2s: [form, form] }, /Box 10 benefits from one W-2/],
+    [{ ...data, childCare: { ...childCare, unusedBenefits: 200_001 } }, /no greater than Box 10/],
+    [{ ...data, childCare: { ...childCare, planMaximum: 500_001 } }, /plan maximum/],
+    [{ ...data, children: [child(2010)] }, /under 13/],
+  ]) {
+    const result = prepareReturn(input);
+    assert.match(result.error, reason);
     assert.equal(result.lines, undefined);
   }
 });

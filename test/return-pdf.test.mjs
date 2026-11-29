@@ -168,3 +168,72 @@ test('childcare transfers through Form 2441 and Schedule 3 to Form 1040 and Sche
     }
   }
 });
+
+
+test('Form 2441 Part III reaches federal wages, Schedule 8812, and any remaining childcare credit', {
+  skip: assets ? false : 'Build the app and set TAX_COMMONS_PDF_ASSETS to the generated return/assets directory.',
+}, async () => {
+  const { PDFDocument } = await import(pathToFileURL(resolve(assets, 'pdf-lib.mjs')));
+  const fieldName = (page, name) => `topmostSubform[0].Page${page}[0].${name}`;
+  const base = {
+    status: 'household', filer: { year: 1990 }, interest: 0, scopeConfirmed: true,
+    children: [{ year: 2020, months: 12, relationship: 'Son' }],
+  };
+  const benefits = { confirmed: true, planConfirmed: true, planMaximum: 500_000, unusedBenefits: 0 };
+  const cases = [
+    {
+      name: 'taxable',
+      result: prepareReturn({
+        ...base,
+        w2s: [{ wages: 3_840_000, withholding: 0, reporting: 'clear', careBenefits: 200_000 }],
+        childCare: { ...benefits, providers: [90_000], expenses: [90_000] },
+      }),
+      forms: {
+        2441: [[1, 'f1_37[0]', undefined], [2, 'f2_1[0]', 2_000], [2, 'f2_2[0]', 0], [2, 'f2_3[0]', 0],
+          [2, 'f2_4[0]', 2_000], [2, 'Line16_ReadOrder[0].f2_5[0]', 900], [2, 'f2_6[0]', 900], [2, 'f2_7[0]', 38_400],
+          [2, 'f2_8[0]', 38_400], [2, 'f2_9[0]', 900], [2, 'f2_10[0]', 5_000], [2, 'f2_11[0]', 0],
+          [2, 'f2_12[0]', 2_000], [2, 'f2_13[0]', 0], [2, 'f2_14[0]', 900], [2, 'f2_15[0]', 1_100],
+          [2, 'f2_16[0]', undefined]],
+        1040: [[1, 'f1_47[0]', 38_400], [1, 'f1_51[0]', 1_100], [1, 'f1_57[0]', 39_500],
+          [2, 'f2_12[0]', undefined], [2, 'f2_23[0]', 1_743], [2, 'f2_24[0]', 612], [2, 'f2_31[0]', 2_355]],
+        8812: [[2, 'f2_6[0]', 39_500], [2, 'f2_16[0]', 612]],
+      },
+    },
+    {
+      name: 'remaining-credit',
+      result: prepareReturn({
+        ...base,
+        w2s: [{ wages: 4_100_000, withholding: 0, reporting: 'clear', careBenefits: 105_000 }],
+        childCare: { ...benefits, unusedBenefits: 5_000, providers: [390_000], expenses: [390_000] },
+      }),
+      forms: {
+        2441: [[1, 'Table_Line2[0].Row1[0].f1_18[0]', 2_900], [1, 'f1_27[0]', 2_000], [1, 'f1_37[0]', 440],
+          [2, 'f2_3[0]', 50], [2, 'f2_14[0]', 1_000], [2, 'f2_15[0]', 0], [2, 'f2_16[0]', 3_000],
+          [2, 'f2_17[0]', 1_000], [2, 'f2_18[0]', 2_000], [2, 'f2_19[0]', 2_900], [2, 'f2_20[0]', 2_000]],
+        1040: [[1, 'f1_51[0]', undefined], [1, 'f1_57[0]', 41_000], [2, 'f2_12[0]', 440]],
+        s3: [[1, 'f1_04[0]', 440], [1, 'f1_25[0]', 440]],
+      },
+    },
+  ];
+  for (const { name, result, forms } of cases) {
+    assert.ok(!result.error, result.error);
+    for (const [kind, fields] of Object.entries(forms)) {
+      const bytes = await fillTaxPdf(PDFDocument, await readFile(resolve(assets, `${kind}.pdf`)), kind, result);
+      if (output) await writeFile(resolve(output, `box10-${name}-${kind}.pdf`), bytes);
+      const form = (await PDFDocument.load(bytes)).getForm();
+      for (const [page, field, value] of fields) {
+        const input = form.getTextField(fieldName(page, field));
+        assert.equal(input.getText(), value === undefined ? undefined : String(value), `${name} ${kind} ${field}`);
+        if (value !== undefined) assert.ok(input.acroField.getWidgets().every(widget => widget.getAppearances()?.normal));
+      }
+      if (kind === '2441') {
+        const noBusiness = form.getCheckBox(fieldName(2, 'c2_1[0]'));
+        assert.equal(noBusiness.isChecked(), true);
+        assert.ok(noBusiness.acroField.getWidgets().every(widget => widget.getAppearances()?.normal));
+        const providerName = form.getTextField(fieldName(1, 'PartITable[0].BodyRow1[0].f1_3[0]'));
+        assert.equal(providerName.getText(), undefined);
+        assert.equal(providerName.isReadOnly(), false);
+      }
+    }
+  }
+});

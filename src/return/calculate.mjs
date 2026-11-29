@@ -136,14 +136,21 @@ export function isChildCareAge({ year, januaryFirst }) {
   return year <= RETURN_YEAR && (year > ageCutoff || (year === ageCutoff && januaryFirst !== true));
 }
 
-function childCareCredit({ childCare, children, status, w2s, wages, agi, tax }) {
-  if (childCare == null) return null;
-  const { providers, expenses, confirmed } = childCare;
+function prepareChildCare({ childCare, children, status, w2s, wages }) {
+  const benefitForms = w2s.filter(w2 => w2.careBenefits > 0);
+  if (!childCare && benefitForms.length === 0) return null;
+  if (benefitForms.length > 1) {
+    return { error: 'This worksheet supports Box 10 benefits from one W-2. Use free tax help to combine multiple plans or W-2s.' };
+  }
+  if (!childCare) return { error: 'Complete Form 2441 to report the dependent care benefits shown in Box 10.' };
+  const { providers, expenses } = childCare;
   const qualifying = children.filter(isChildCareAge).length;
   if (qualifying < 1 || qualifying > 3) {
     return { error: 'This Form 2441 workflow supports one to three qualifying children who were under 13 during 2025.' };
   }
-  if (confirmed !== true) return { error: 'Confirm the work-related childcare rules before claiming this credit.' };
+  if (childCare.confirmed !== true) {
+    return { error: 'Confirm the work-related childcare rules before preparing Form 2441.' };
+  }
   if (!Array.isArray(providers) || providers.length < 1 || providers.length > 3 ||
       providers.some(amount => !validCents(amount) || amount === 0)) {
     return { error: 'Enter the amount paid to each of one to three qualifying care providers.' };
@@ -151,29 +158,69 @@ function childCareCredit({ childCare, children, status, w2s, wages, agi, tax }) 
   if (!Array.isArray(expenses) || expenses.length !== qualifying || !expenses.every(validCents)) {
     return { error: 'Enter the qualifying expense for every eligible child. Enter 0 for a child with no qualifying expenses.' };
   }
-  const claimedCents = expenses.reduce((total, amount) => total + amount, 0);
-  if (claimedCents <= 0 || claimedCents > providers.reduce((total, amount) => total + amount, 0)) {
+  const expenseTotal = expenses.reduce((total, amount) => total + amount, 0);
+  if (expenseTotal <= 0 || expenseTotal > providers.reduce((total, amount) => total + amount, 0)) {
     return { error: 'Qualifying childcare expenses must be greater than zero and cannot exceed the total paid to the providers.' };
   }
 
-  let filerIncome = wages;
-  let spouseIncome = wages;
+  let filerWages = wages;
+  let spouseWages = wages;
   if (status === 'joint') {
     if (w2s.some(w2 => w2.earner !== 'filer' && w2.earner !== 'spouse')) {
       return { error: 'Identify which spouse earned each W-2 so Form 2441 can apply both spouses’ earned income limits.' };
     }
-    filerIncome = dollars(sum(w2s.filter(w2 => w2.earner === 'filer'), 'wages'));
-    spouseIncome = dollars(sum(w2s.filter(w2 => w2.earner === 'spouse'), 'wages'));
+    filerWages = dollars(sum(w2s.filter(w2 => w2.earner === 'filer'), 'wages'));
+    spouseWages = dollars(sum(w2s.filter(w2 => w2.earner === 'spouse'), 'wages'));
   }
+
   const expenseLimit = qualifying === 1 ? 3_000 : 6_000;
-  const cappedExpenses = Math.min(dollars(claimedCents), expenseLimit);
-  const creditBase = Math.min(cappedExpenses, filerIncome, spouseIncome);
-  const percentage = Math.max(20, 35 - Math.ceil(Math.max(agi - 15_000, 0) / 2_000));
-  const beforeTaxLimit = Math.round(creditBase * percentage / 100);
-  const credit = Math.min(beforeTaxLimit, tax);
+  let benefits = null;
+  let creditExpenses = expenses.map(dollars);
+  let remainingExpenses = dollars(expenseTotal);
+  let filerIncome = filerWages;
+  let spouseIncome = spouseWages;
+
+  if (benefitForms.length) {
+    const [form] = benefitForms;
+    const { planMaximum, unusedBenefits, planConfirmed, coveredExpenses } = childCare;
+    if (planConfirmed !== true) {
+      return { error: 'Confirm the employer plan details before preparing a return with W-2 Box 10 benefits.' };
+    }
+    if (!validCents(planMaximum) || planMaximum === 0 || planMaximum > 500_000 ||
+        !validCents(unusedBenefits) || unusedBenefits > form.careBenefits || form.careBenefits > 500_000) {
+      return { error: 'Enter a plan maximum from $0.01 to $5,000 and a forfeited or carried-forward amount no greater than Box 10. This workflow supports up to $5,000 in Box 10.' };
+    }
+    const reported = dollars(form.careBenefits);
+    const unused = dollars(unusedBenefits);
+    const available = reported - unused;
+    const qualifiedExpenses = dollars(expenseTotal);
+    const availableExpenses = Math.min(available, qualifiedExpenses);
+    const earnedLimit = Math.min(availableExpenses, filerWages, spouseWages);
+    const maximum = dollars(planMaximum);
+    const excluded = Math.min(earnedLimit, maximum);
+    const taxable = available - excluded;
+    remainingExpenses -= excluded;
+    if (excluded > 0 && remainingExpenses > 0 && expenseLimit > excluded) {
+      if (qualifying === 1) {
+        creditExpenses = [remainingExpenses];
+      } else {
+        const allocated = Array.isArray(coveredExpenses) && coveredExpenses.length === qualifying &&
+          coveredExpenses.every((amount, i) => validCents(amount) && amount <= expenses[i]) &&
+          dollars(coveredExpenses.reduce((total, amount) => total + amount, 0)) === excluded;
+        creditExpenses = allocated ? expenses.map((amount, i) => dollars(amount - coveredExpenses[i])) : null;
+      }
+    }
+    benefits = { reported, unused, available, qualifiedExpenses, availableExpenses, filerWages, spouseWages, earnedLimit, maximum, excluded, taxable };
+    // Lines 4–5 can include taxable benefits even though lines 18–19 cannot.
+    if (status !== 'joint' || form.earner === 'filer') filerIncome += taxable;
+    if (status !== 'joint' || form.earner === 'spouse') spouseIncome += taxable;
+  }
+
+  const remainingLimit = Math.max(expenseLimit - (benefits?.excluded ?? 0), 0);
+  const cappedExpenses = Math.min(remainingExpenses, remainingLimit);
   return {
-    providers: providers.map(dollars), expenses: expenses.map(dollars), expenseLimit, cappedExpenses,
-    filerIncome, spouseIncome, creditBase, percentage, beforeTaxLimit, taxLimit: tax, credit,
+    providers: providers.map(dollars), expenses: creditExpenses, benefits, expenseLimit, remainingLimit, remainingExpenses,
+    cappedExpenses, filerIncome, spouseIncome, creditBase: Math.min(cappedExpenses, filerIncome, spouseIncome),
   };
 }
 
@@ -219,6 +266,9 @@ export function prepareReturn(input) {
   }
   const reportingError = checkW2Reporting(w2s);
   if (reportingError) return reportingError;
+  if (w2s.some(w2 => w2.careBenefits !== undefined && !validCents(w2.careBenefits))) {
+    return { error: 'Enter a valid dependent care benefits amount from W-2 Box 10.' };
+  }
   if (!validCents(interest) || interest > 150_000) {
     return { error: 'This return supports up to $1,500 of ordinary taxable U.S. bank interest without Schedule B.' };
   }
@@ -240,8 +290,13 @@ export function prepareReturn(input) {
   const wages = dollars(sum(w2s, 'wages'));
   const withholding = dollars(sum(w2s, 'withholding'));
   const taxableInterest = dollars(interest);
-  const agi = wages + taxableInterest;
   if (wages <= 0) return { error: 'This workflow requires at least $1 of total W-2 wages after rounding.' };
+
+  const care = prepareChildCare({ childCare, children, status, w2s, wages });
+  if (care?.error) return care;
+  const taxableBenefits = care?.benefits?.taxable ?? 0;
+  const earnedWages = wages + taxableBenefits;
+  const agi = earnedWages + taxableInterest;
 
   const deduction = RETURN_STATUSES[status].deduction;
   const overtime = overtimeDeduction(w2s, status, agi);
@@ -252,12 +307,19 @@ export function prepareReturn(input) {
   const tax = incomeTax(status, taxable);
   const eicChildren = children.length;
   const ageTest = taxpayers.some(person => age(person.year, person.januaryFirst) >= 25);
-  const eic = earnedIncomeCredit({ status, wages, agi, eicChildren, ageTest });
-  const care = childCareCredit({ childCare, children, status, w2s, wages, agi, tax });
-  if (care?.error) return care;
+  const eic = earnedIncomeCredit({ status, wages: earnedWages, agi, eicChildren, ageTest });
+  if (care) {
+    care.percentage = Math.max(20, 35 - Math.ceil(Math.max(agi - 15_000, 0) / 2_000));
+    care.beforeTaxLimit = Math.round(care.creditBase * care.percentage / 100);
+    care.taxLimit = tax;
+    care.credit = Math.min(care.beforeTaxLimit, care.taxLimit);
+    if (care.credit && care.expenses === null) {
+      return { error: `Form 2441 excluded $${care.benefits.excluded.toLocaleString('en-US')} of benefits. Enter how much of that amount paid for each child’s care. Use free tax help if you cannot match the amounts to your plan records.` };
+    }
+  }
   const careCredit = care?.credit ?? 0;
   // Schedule 8812 Credit Limit Worksheet A subtracts Schedule 3, line 2 first.
-  const credits = childCredits({ status, children, agi, tax: tax - careCredit, eic, w2s, wages });
+  const credits = childCredits({ status, children, agi, tax: tax - careCredit, eic, w2s, wages: earnedWages });
   if (credits.error) return credits;
 
   const nonrefundableCredits = credits.nonrefundable + careCredit;
@@ -270,7 +332,7 @@ export function prepareReturn(input) {
     status, children, credits, care, wages, taxableInterest, agi, deduction, overtime, taxable, tax, eic, eicChildren,
     withholding, totalTax, refundableCredits, payments, refund, due,
     lines: {
-      '1a': wages, '1z': wages, '2b': taxableInterest, 9: agi, '11a': agi, '11b': agi,
+      '1a': wages, '1e': taxableBenefits, '1z': earnedWages, '2b': taxableInterest, 9: agi, '11a': agi, '11b': agi,
       '12e': deduction, '13b': additionalDeduction, 14: totalDeductions, 15: taxable, 16: tax, 18: tax, 19: credits.nonrefundable,
       20: careCredit, 21: nonrefundableCredits, 22: totalTax, 24: totalTax, '25a': withholding, '25d': withholding,
       '27a': eic, 28: credits.refundable, 32: refundableCredits, 33: payments, 34: refund, '35a': refund, 37: due,
