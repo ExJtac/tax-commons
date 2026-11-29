@@ -21,6 +21,53 @@ export const OVERTIME_METHODS = {
   doubleTotal: { label: 'Total pay for overtime hours at double time', twelfths: 3 },
 };
 
+export const W2_REPORTING_OPTIONS = {
+  clear: { label: 'None of these entries apply' },
+  allocatedTips: {
+    label: 'Box 8 has allocated tips',
+    reason: 'Allocated tips are separate from Box 1 wages and may require Form 4137.',
+    source: 'https://www.irs.gov/forms-pubs/about-form-4137',
+  },
+  dependentCare: {
+    label: 'Box 10 has dependent care benefits',
+    reason: 'Dependent care benefits can change taxable wages. Check Form 2441 even if you aren’t claiming the childcare credit.',
+    source: 'https://www.irs.gov/instructions/i2441',
+  },
+  combatPay: {
+    label: 'Box 12 shows code Q for nontaxable combat pay',
+    reason: 'Nontaxable combat pay can affect the Earned Income Tax Credit and Additional Child Tax Credit.',
+    source: 'https://www.irs.gov/publications/p596',
+  },
+  adoption: {
+    label: 'Box 12 shows code T for employer adoption benefits',
+    reason: 'Employer adoption benefits require separate reporting on Form 8839.',
+    source: 'https://www.irs.gov/instructions/i8839',
+  },
+  statutoryEmployee: {
+    label: 'Box 13 has the Statutory employee checkbox checked',
+    reason: 'Statutory employee wages are reported on Schedule C.',
+    source: 'https://www.irs.gov/instructions/i1040sc',
+  },
+  unsure: {
+    label: 'I’m not sure',
+    reason: 'Review the W-2 with a tax helper before preparing a return.',
+  },
+};
+
+export function checkW2Reporting(w2s) {
+  for (const [index, w2] of w2s.entries()) {
+    const answer = w2.reporting;
+    if (answer === 'clear') continue;
+    const option = Object.hasOwn(W2_REPORTING_OPTIONS, answer) ? W2_REPORTING_OPTIONS[answer] : null;
+    return {
+      error: `W-2 ${index + 1}: ${option?.reason ?? 'Check whether any of the listed W-2 entries apply.'}`,
+      w2Index: index,
+      source: option?.source,
+    };
+  }
+  return null;
+}
+
 const EIC_LIMITS = [19_104, 50_434, 57_310, 61_555, 26_214, 57_554, 64_430, 68_675];
 
 function tableIndex(income) {
@@ -123,6 +170,8 @@ export function prepareReturn(input) {
   if (!Array.isArray(w2s) || !w2s.length || w2s.some(w2 => !validCents(w2.wages) || !validCents(w2.withholding))) {
     return { error: 'Enter boxes 1 and 2 from each W-2. Use 0 for a zero or blank amount.' };
   }
+  const reportingError = checkW2Reporting(w2s);
+  if (reportingError) return reportingError;
   if (!validCents(interest) || interest > 150_000) {
     return { error: 'This return supports up to $1,500 of ordinary taxable U.S. bank interest without Schedule B.' };
   }

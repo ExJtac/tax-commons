@@ -16,7 +16,7 @@ test('IRS forms retain editable identity fields and the calculated values and ap
   const child = (year, relationship, student = false) => ({ year, relationship, months: 12, student, januaryFirst: false });
   const result = prepareReturn({
     status: 'joint', filer: { year: 1989 }, spouse: { year: 1990 }, interest: 52_500, scopeConfirmed: true,
-    w2s: [{ wages: 1_500_000, withholding: 0 }, { wages: 1_803_000, withholding: 0 }],
+    w2s: [{ wages: 1_500_000, withholding: 0, reporting: 'clear' }, { wages: 1_803_000, withholding: 0, reporting: 'clear' }],
     children: [child(2015, 'Son'), child(2004, 'Daughter', true)],
   });
   assert.ok(!result.error, result.error);
@@ -80,7 +80,7 @@ test('overtime deduction transfers from both pages of Schedule 1-A to Form 1040'
     const result = prepareReturn({
       status: 'single', filer: { year: 1990, januaryFirst: false }, interest: 0, scopeConfirmed: true,
       children: [], w2s: [{
-        wages: data.wages * 100, withholding: 0,
+        wages: data.wages * 100, withholding: 0, reporting: 'clear',
         overtime: { method: data.method, amount: data.amount * 100, confirmed: true },
       }],
     });

@@ -4,7 +4,7 @@ import { prepareReturn, incomeTax, earnedIncomeCredit } from '../src/return/calc
 
 const person = year => ({ year, januaryFirst: false });
 const child = (year, changes = {}) => ({ ...person(year), relationship: 'Son', months: 12, student: false, ...changes });
-const w2 = (wages, withholding = 0) => ({ wages: wages * 100, withholding: withholding * 100 });
+const w2 = (wages, withholding = 0) => ({ wages: wages * 100, withholding: withholding * 100, reporting: 'clear' });
 const household = (changes = {}) => ({
   status: 'household', filer: person(1990), interest: 0, scopeConfirmed: true,
   w2s: [w2(38_400, 100)], children: [child(2015)], ...changes,
@@ -178,5 +178,40 @@ test('unsupported or unconfirmed overtime fails closed', () => {
     [withOvertime(20_000, 'reported', 21_000), /cannot exceed that form’s Box 1 wages/],
   ]) {
     assert.match(prepareReturn(household({ w2s: [form] })).error, error);
+  }
+});
+
+test('the IRS Form 2441 Box 10 example stops a return even when the filer claims no childcare credit', () => {
+  // IRS 2025 Instructions for Form 2441, line 16 example: $2,000 paid by the employer
+  // and $900 of qualifying expenses. The return cannot be prepared from Box 1 alone.
+  const data = household({
+    children: [child(2020)],
+    w2s: [withOvertime(24_000, 'timeAndHalf', 3_000), { ...w2(10_000), reporting: 'dependentCare' }],
+  });
+  const result = prepareReturn(data);
+  assert.match(result.error, /W-2 2: Dependent care benefits.*Form 2441/);
+  assert.equal(result.w2Index, 1);
+  assert.match(result.source, /irs\.gov\/instructions\/i2441/);
+  assert.equal(result.lines, undefined);
+  assert.equal(result.refund, undefined);
+  const ordinaryForm = prepareReturn({ ...data, w2s: [data.w2s[0], w2(10_000)] });
+  assert.equal(ordinaryForm.lines['13b'], 1_000);
+  assert.ok(ordinaryForm.lines['27a'] > 0);
+});
+
+test('every W-2 needs an explicit answer and unsupported entries suppress Form 1040 values', () => {
+  for (const [reporting, reason] of [
+    [undefined, /Check whether/],
+    ['', /Check whether/],
+    ['unknown-option', /Check whether/],
+    ['unsure', /tax helper/],
+    ['allocatedTips', /Form 4137/],
+    ['combatPay', /Earned Income Tax Credit and Additional Child Tax Credit/],
+    ['adoption', /Form 8839/],
+    ['statutoryEmployee', /Schedule C/],
+  ]) {
+    const result = prepareReturn(household({ w2s: [{ ...w2(38_400), reporting }] }));
+    assert.match(result.error, reason, String(reporting));
+    assert.equal(result.lines, undefined, String(reporting));
   }
 });

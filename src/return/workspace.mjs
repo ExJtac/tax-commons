@@ -1,10 +1,11 @@
 import { parseMoney } from '../tax.mjs';
-import { OVERTIME_METHODS, prepareReturn, RELATIONSHIPS, RETURN_STATUSES, RETURN_YEAR } from './calculate.mjs';
+import { checkW2Reporting, OVERTIME_METHODS, prepareReturn, RELATIONSHIPS, RETURN_STATUSES, RETURN_YEAR, W2_REPORTING_OPTIONS } from './calculate.mjs';
 import { downloadTaxPdf } from './form-pdf.mjs';
 
 const irs = 'https://www.irs.gov';
 const instructions = irs + '/instructions/i1040gi';
 const overtimeSource = instructions + '#en_US_2025_publink1000167525';
+const volunteerHelp = irs + '/individuals/free-tax-return-preparation-for-qualifying-taxpayers';
 const eicSource = irs + '/publications/p596';
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 const money = value => dollars.format(value);
@@ -18,7 +19,7 @@ const scope = {
 const w2Amounts = ['wages', 'withholding', 'socialSecurity', 'medicare'];
 const w2Row = () => ({
   wages: '', withholding: '', socialSecurity: '', medicare: '',
-  overtimeMethod: '', overtimeAmount: '', overtimeConfirmed: false,
+  reporting: '', overtimeMethod: '', overtimeAmount: '', overtimeConfirmed: false,
 });
 const childRow = () => ({ year: '', relationship: '', months: '', student: false, januaryFirst: false, eligible: false });
 
@@ -44,7 +45,7 @@ const year = (id, label) => `<div class="field"><label for="${id}">${label}</lab
 
 function scopeForm() {
   return `<h2>Before you start</h2>
-    <p class="field-help">Check every statement that applies. If any statement is unclear or doesn’t fit, use <a href="${irs}/individuals/free-tax-return-preparation-for-qualifying-taxpayers">IRS volunteer tax help</a> or <a href="${irs}/filing/individuals/how-to-file">IRS filing options</a>.</p>
+    <p class="field-help">Check every statement that applies. If any statement is unclear or doesn’t fit, use <a href="${volunteerHelp}">IRS volunteer tax help</a> or <a href="${irs}/filing/individuals/how-to-file">IRS filing options</a>.</p>
     <div class="return-choices">${Object.entries(scope).map(([key, [title, detail]]) => checkbox(key, title, detail)).join('')}</div>
     ${select('status', '2025 federal filing status', Object.entries(RETURN_STATUSES).map(([key, value]) => [key, value.label]))}
     <p class="field-help">Confirm your status, including the rules for head of household or surviving spouse. <a href="${instructions}">IRS Form 1040 instructions</a></p>
@@ -77,11 +78,15 @@ function overtimeFields(row, index) {
 
 function incomeForm() {
   return `<h2>Enter your W-2s</h2>
-    <p class="field-help">Add one row per form, including your spouse’s W-2s for a joint return. Use 0 when box 2 is blank.</p>
+    <p class="field-help">Add one row per 2025 W-2, including your spouse’s forms for a joint return. Use 0 when box 2 is blank.</p>
     ${draft.w2s.map((row, i) => `<fieldset class="return-set">
       <legend>W-2 ${i + 1}</legend>
       <div class="choice-grid">${amountInput(`wages-${i}`, 'Box 1 · Wages', true)}
       ${amountInput(`withholding-${i}`, 'Box 2 · Federal income tax withheld', true)}</div>
+      ${select(`reporting-${i}`, 'Check for entries that need separate handling', Object.entries(W2_REPORTING_OPTIONS).map(([key, item]) => [key, item.label]))}
+      <p class="field-help">Check boxes 8, 10, 12, and 13. For boxes 8 and 10, choose the entry only if it shows an amount above zero. If several entries apply, choose any one.</p>
+      <p class="error" role="alert" data-reporting-error></p>
+      <p class="field-help" data-reporting-help hidden><span data-reporting-reference hidden><a data-reporting-source>IRS guidance for this W-2 entry</a> · </span><a href="${volunteerHelp}">Find free tax help</a></p>
       <details ${row.socialSecurity || row.medicare ? 'open' : ''}>
         <summary>Boxes 4 and 6 · needed for some families with three or more children</summary>
         <div class="choice-grid">${amountInput(`socialSecurity-${i}`, 'Box 4 · Social Security tax withheld')}
@@ -114,7 +119,7 @@ function childrenForm() {
       <button class="button plain return-remove" type="button" data-remove-child="${i}">Remove child ${i + 1}</button>
     </fieldset>`).join('')}
     ${draft.children.length < 4 ? '<button class="button plain" type="button" data-action="add-child">Add a child</button>' : ''}
-    <p class="field-help">Families with a different child tax ID, shared custody, a permanent disability, or a fifth dependent can check <a href="${irs}/individuals/free-tax-return-preparation-for-qualifying-taxpayers">IRS volunteer tax help</a>. <a href="${eicSource}">IRS qualifying child rules</a></p>`;
+    <p class="field-help">Families with a different child tax ID, shared custody, a permanent disability, or a fifth dependent can check <a href="${volunteerHelp}">IRS volunteer tax help</a>. <a href="${eicSource}">IRS qualifying child rules</a></p>`;
 }
 
 function showReview() {
@@ -203,7 +208,7 @@ function capture(form) {
     for (const key of ['filerJan1', 'spouseJan1']) draft[key] = data.has(key);
   } else if (current === 1) {
     draft.w2s.forEach((row, i) => {
-      for (const key of [...w2Amounts, 'overtimeMethod', 'overtimeAmount']) row[key] = data.get(`${key}-${i}`) ?? '';
+      for (const key of [...w2Amounts, 'reporting', 'overtimeMethod', 'overtimeAmount']) row[key] = data.get(`${key}-${i}`) ?? '';
       row.overtimeConfirmed = data.has(`overtimeConfirmed-${i}`);
     });
     draft.interest = data.get('interest');
@@ -219,6 +224,7 @@ function calculate() {
   const optional = value => value.trim() === '' ? null : parseMoney(value);
   const w2s = draft.w2s.map(row => ({
     ...Object.fromEntries(w2Amounts.map(key => [key, optional(row[key])])),
+    reporting: row.reporting,
     overtime: row.overtimeMethod ? {
       method: row.overtimeMethod, amount: optional(row.overtimeAmount), confirmed: row.overtimeConfirmed,
     } : null,
@@ -276,6 +282,11 @@ export function mountReturnWorkspace(root) {
 
   root.addEventListener('change', ({ target }) => {
     if (target.name === 'status') setSpouseFields(target.form);
+    if (target.name.startsWith('reporting-')) {
+      const row = target.closest('fieldset');
+      row.querySelector('[data-reporting-help]').hidden = true;
+      row.querySelector('[data-reporting-error]').textContent = '';
+    }
     if (target.dataset.overtimeMethod !== undefined) {
       const index = target.dataset.overtimeMethod;
       reflect(target.form, { [`overtimeAmount-${index}`]: '', [`overtimeConfirmed-${index}`]: false });
@@ -291,6 +302,20 @@ export function mountReturnWorkspace(root) {
     if (current === 0 && !Object.keys(scope).every(key => draft.scope[key])) {
       error.textContent = 'Check each statement before continuing. If one does not apply, use the free filing options.';
       return;
+    }
+    if (current === 1) {
+      const issue = checkW2Reporting(draft.w2s);
+      if (issue) {
+        const control = event.target.elements.namedItem(`reporting-${issue.w2Index}`);
+        const row = control.closest('fieldset');
+        const help = row.querySelector('[data-reporting-help]');
+        help.hidden = false;
+        help.querySelector('[data-reporting-reference]').hidden = !issue.source;
+        if (issue.source) help.querySelector('[data-reporting-source]').href = issue.source;
+        control.focus();
+        row.querySelector('[data-reporting-error]').textContent = issue.error;
+        return;
+      }
     }
     if (current === 1 && (
       draft.w2s.some(row => w2Amounts.some(key => row[key].trim() && parseMoney(row[key]) === null) ||
