@@ -198,3 +198,32 @@ details summary { font-weight: 660; color: var(--brand); }
 @media (max-width: 390px) {
   .breadcrumb > span:first-child, .breadcrumb > span:nth-child(2) { display: none; }
 }
+
+.return-entry { grid-column: 1 / -1; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 13px; }
+.return-entry p { margin-top: 3px; }
+.return-progress { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0; margin: 0 0 12px; max-width: 840px; gap: 6px; list-style: none; }
+.return-progress li { border: 1px solid var(--line); color: var(--muted); background: #fbfdfe; border-radius: 8px; padding: 8px; font-size: .77rem; font-weight: 650; text-align: center; }
+.return-progress [aria-current] { background: #def3eb; border-color: #a7cfc4; color: #005444; }
+.return-panel .return-choices { display: grid; gap: 8px; margin-block: 12px; }
+.return-input { min-height: 43px; border: 1px solid #afc5cd; background: #fcfeff; border-radius: 8px; padding: 8px; }
+.return-panel .year-input { width: min(100%, 160px); }
+.return-inline { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.return-inline .field { margin-block: 5px; }
+.return-inline .choice { min-height: 43px; margin-block: 5px; }
+.return-set { padding: 10px 13px 13px; border: 1px solid var(--line); border-radius: 11px; margin: 16px 0; }
+.return-set legend { padding: 0 6px; }
+.return-set .return-remove { margin-top: 10px; }
+.return-set .field { margin-block: 7px; }
+.return-set details { margin-top: 8px; }
+.return-hero-result { background: #e6f5ef; color: #084e40; border: 1px solid #cfe8df; padding: clamp(15px, 3vw, 25px); border-radius: 13px; margin-bottom: 8px; }
+.return-hero-result .metric { font-size: clamp(2.4rem, 8vw, 4rem); font-weight: 760; color: #084e40; line-height: 1.1; letter-spacing: -.06em; padding-block: 3px; }
+.return-panel .amounts small { margin-left: 4px; color: var(--muted); }
+.return-panel details > p { margin-top: 7px; }
+.return-downloads { margin-top: 25px; padding-top: 16px; border-top: 1px solid var(--line); }
+.return-downloads h2 { margin-bottom: 7px; }
+.return-downloads .field-help, .return-downloads [data-pdf-status] { margin-top: 10px; }
+@media (max-width: 590px) {
+  .return-entry { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  .return-entry .button { grid-column: 2; }
+  .return-progress li { padding-inline: 3px; }
+}

@@ -1,0 +1,106 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { prepareReturn, incomeTax, earnedIncomeCredit } from '../src/return/calculate.mjs';
+
+const person = year => ({ year, januaryFirst: false });
+const child = (year, changes = {}) => ({ ...person(year), relationship: 'Son', months: 12, student: false, ...changes });
+const w2 = (wages, withholding = 0) => ({ wages: wages * 100, withholding: withholding * 100 });
+const household = (changes = {}) => ({
+  status: 'household', filer: person(1990), interest: 0, scopeConfirmed: true,
+  w2s: [w2(38_400, 100)], children: [child(2015)], ...changes,
+});
+
+test('IRS Publication 1040 examples for tax and EIC table lookups', () => {
+  // https://www.irs.gov/publications/p1040, sample tax table and EIC example.
+  assert.equal(incomeTax('joint', 25_300), 2_562);
+  assert.equal(incomeTax('surviving', 25_300), 2_562);
+  assert.equal(earnedIncomeCredit({ status: 'single', wages: 2_455, agi: 2_455, eicChildren: 1 }), 842);
+});
+
+test('IRS Publication 596 chapter 6 second example reproduces both EIC worksheet lookups and line 27a', () => {
+  // https://www.irs.gov/publications/p596. The IRS publishes the income and EIC figures.
+  const result = prepareReturn(household({
+    status: 'joint', spouse: person(1989),
+    w2s: [w2(15_000), w2(18_030)], interest: 52_500, children: [child(2015), child(2017)],
+  }));
+  assert.deepEqual([result.wages, result.agi, result.lines['27a']], [33_030, 33_555, 6_498]);
+  assert.equal(earnedIncomeCredit({ status: 'joint', wages: 33_030, agi: 33_030, eicChildren: 2 }), 6_614);
+  assert.equal(result.credits.nonrefundable, 206);
+  assert.equal(result.credits.refundable, 3_400);
+  assert.equal(result.refund, 9_898);
+});
+
+test('Schedule 8812 examples and older-child credit', () => {
+  // https://www.irs.gov/instructions/i1040s8, qualifying child example of a dependent already 17.
+  const olderChild = prepareReturn(household({ children: [child(2008)] }));
+  assert.equal(olderChild.credits.qualifying, 0);
+  assert.equal(olderChild.credits.other, 1);
+  assert.equal(olderChild.lines[19], 500);
+  assert.equal(olderChild.lines[28], 0);
+  assert.ok(olderChild.lines['27a'] > 0);
+
+  // https://www.irs.gov/pub/irs-prior/f1040s8--2025.pdf, line 10 rounding examples.
+  for (const [income, base] of [[200_425, 1_000], [201_025, 2_000]]) {
+    const phased = prepareReturn(household({ status: 'single', w2s: [w2(income)] }));
+    assert.equal(phased.credits.phaseoutBase, base);
+    assert.equal(phased.credits.potential, 2_200 - base * .05);
+  }
+});
+
+test('EIC table footnotes preserve the last eligible whole-dollar amounts', () => {
+  const bands = [
+    ['single', 0, 19_104, 0],
+    ['joint', 0, 26_214, 1],
+    ['household', 1, 50_434, 3],
+    ['single', 2, 57_310, 1],
+    ['joint', 1, 57_554, 0],
+    ['surviving', 3, 61_555, 1],
+    ['joint', 2, 64_430, 3],
+    ['joint', 3, 68_675, 3],
+  ];
+  for (const [status, eicChildren, limit, last] of bands) {
+    const lookup = income => earnedIncomeCredit({ status, wages: income, agi: income, eicChildren, ageTest: true });
+    assert.equal(lookup(limit - 1), last);
+    assert.equal(lookup(limit), 0);
+  }
+});
+
+test('tax table early rows and worksheet threshold use IRS dollar amounts', () => {
+  for (const [income, expected] of [[0,0],[4,0],[5,1],[14,1],[15,2],[24,2],[25,4],[2_999,299],[3_000,303],[99_999,16_909],[100_000,16_914]]) {
+    assert.equal(incomeTax('single', income), expected, String(income));
+  }
+});
+
+test('wages are aggregated before rounding and child credits respect wage and per-child limits', () => {
+  const noCredit = prepareReturn(household({ w2s: [w2(2_500)], children: [child(2015)] }));
+  assert.equal(noCredit.credits.refundable, 0);
+  const result = prepareReturn(household({ w2s: [w2(3_000.49), w2(3_000.49)] }));
+  assert.equal(result.wages, 6_001);
+  assert.equal(result.credits.refundable, 525);
+  assert.equal(result.payments, result.eic + 525);
+});
+
+test('Schedule 8812 compares both methods for three qualifying children', () => {
+  const children = [child(2015), child(2017), child(2018)];
+  const data = household({ children, w2s: [w2(2_000)] });
+  assert.match(prepareReturn(data).error, /boxes 4 and 6/);
+  const result = prepareReturn({ ...data, w2s: [{ ...w2(2_000), socialSecurity: 175_000, medicare: 35_000 }] });
+  assert.equal(result.credits.payrollApplies, true);
+  assert.equal(result.credits.payrollMethod, result.credits.payroll - result.eic);
+  assert.ok(result.credits.refundable > result.credits.wageMethod);
+  const capped = prepareReturn(household({ status: 'joint', spouse: person(1989), children, w2s: [w2(43_000)] }));
+  assert.equal(capped.credits.payrollApplies, false);
+  assert.equal(capped.credits.refundable, 5_100);
+});
+
+test('computes a balance due and rejects unsupported or unconfirmed input', () => {
+  const result = prepareReturn(household({ status: 'single', w2s: [w2(60_000)], children: [child(2015)] }));
+  assert.equal(result.lines[37], result.totalTax);
+  assert.ok(result.due > 0);
+  assert.equal(result.lines['35a'], 0);
+  assert.match(prepareReturn(household({ status: 'separate' })).error, /supported filing status/);
+  assert.match(prepareReturn(household({ scopeConfirmed: false })).error, /scope item/);
+  assert.match(prepareReturn(household({ interest: 150_001 })).error, /Schedule B/);
+  assert.match(prepareReturn(household({ children: [child(2001, { student: true })] })).error, /child’s age/);
+  assert.match(prepareReturn(household({ filer: { year: 1961, januaryFirst: true } })).error, /under age 65/);
+});

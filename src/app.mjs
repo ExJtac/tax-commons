@@ -1,4 +1,6 @@
 import { TAX_YEAR, FILING_STATUSES, RATES_SOURCE, EITC_SOURCE, EITC_TABLE, parseMoney, estimateWages, screenEitc } from './tax.mjs';
+import { RETURN_YEAR } from './return/calculate.mjs';
+import { mountReturnWorkspace, resetReturnWorkspace } from './return/workspace.mjs';
 
 const IRS = 'https://www.irs.gov';
 const guide = {
@@ -14,6 +16,7 @@ const guide = {
 };
 const pages = [
   ['overview', 'Overview', '▦'],
+  ['return', '2025 return', '▧'],
   ['profile', 'Filing profile', '◎'],
   ['documents', 'Documents', '▤'],
   ['estimate', 'Tax estimate', '≋'],
@@ -123,6 +126,11 @@ function overview() {
       </div>
     </section>
     <div class="dashboard-grid">
+      <section class="panel side-card return-entry">
+        ${symbol('▧')}
+        <div><h2>Prepare a 2025 federal return</h2><p>Enter W-2s and kids, calculate family credits, and download printable IRS forms.</p></div>
+        ${buttonLink('#return', 'Start a 2025 return')}
+      </section>
       <section class="panel checklist-panel" aria-labelledby="checklist-heading">
         <div class="panel-heading"><h2 id="checklist-heading">Your prep checklist</h2><span class="pill">${count} of ${applicable.length} done</span></div>
         <progress max="${applicable.length}" value="${count}" aria-label="Preparation progress"></progress>
@@ -289,18 +297,23 @@ function filing() {
     <p class="page-actions">${href(guide.forms, 'Get federal forms for paper filing')} · ${href(guide.options, 'See all IRS free filing options')}</p>`;
 }
 
+function taxReturn() {
+  return heading('Prepare your 2025 federal return', 'For W-2 households using the standard deduction. Calculate family credits and download editable IRS forms.') +
+    '<div id="return-workspace"></div>';
+}
+
 function privacy() {
   return heading('Privacy &amp; data', 'Tax Commons runs its tools inside your browser.') + `
     <section class="panel form-panel privacy-panel">
       <h2>What the app keeps</h2>
-      <p>Wages, withholding, and estimates live in this tab until you reload, close it, or clear your workspace. Tax Commons does not collect tax IDs, names, bank details, or files.</p>
+      <p>Wages, withholding, child details, and tax calculations live in this tab until you reload, close it, or clear your workspace. Downloaded forms stay wherever you save them. Tax Commons does not collect tax IDs, names, bank details, or files.</p>
       <label class="choice"><input type="checkbox" id="local-save"${tick(localSave)}><span><strong>Remember my checklist and profile on this device</strong><small>Saves your filing status, situation choices, checklist marks, and preferred filing option. Leave off on shared devices.</small></span></label>
       <p>IRS and filing-provider links open sites with their own privacy practices. You enter any personal information with your chosen filing provider.</p>
       <div class="actions"><button class="button danger" type="button" data-action="clear">Clear workspace</button><a class="button plain" href="tax-commons-source.zip" download>Download source code ↓</a></div>
     </section>`;
 }
 
-const views = { overview, profile, documents, estimate, credits, filing, privacy };
+const views = { overview, return: taxReturn, profile, documents, estimate, credits, filing, privacy };
 
 function render(focus = false) {
   const hash = location.hash.slice(1);
@@ -308,8 +321,12 @@ function render(focus = false) {
   const title = pages.find(([key]) => key === page)?.[1] ?? 'Privacy & data';
   document.title = `${title} · Tax Commons`;
   document.querySelector('#location').textContent = title;
+  const yearPill = document.querySelector('.year-pill');
+  yearPill.href = page === 'return' ? guide.forms : IRS + '/individual-tax-filing';
+  yearPill.lastChild.textContent = ` Tax year ${page === 'return' ? RETURN_YEAR : TAX_YEAR}`;
   nav.innerHTML = pages.map(([key, label, icon]) => `<a class="nav-item" href="#${key}"${key === page ? ' aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${icon}</span>${label}</a>`).join('');
   main.innerHTML = views[page]() + '<p id="storage-message" class="error status-message" role="status"></p>';
+  if (page === 'return') mountReturnWorkspace(document.querySelector('#return-workspace'));
   if (page === 'estimate' && document.querySelector('#wages')) {
     document.querySelector('#wages').value = estimateInput.wages;
     document.querySelector('#withholding').value = estimateInput.withholding;
@@ -426,6 +443,7 @@ main.addEventListener('click', ({ target }) => {
     }
     localSave = false;
     draft = defaults();
+    resetReturnWorkspace();
     estimateInput = { wages: '', withholding: '', scope: false };
     result = null;
     render();

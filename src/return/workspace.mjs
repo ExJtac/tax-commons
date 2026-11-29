@@ -1,0 +1,297 @@
+import { parseMoney } from '../tax.mjs';
+import { prepareReturn, RELATIONSHIPS, RETURN_STATUSES, RETURN_YEAR } from './calculate.mjs';
+import { downloadTaxPdf } from './form-pdf.mjs';
+
+const irs = 'https://www.irs.gov';
+const instructions = irs + '/instructions/i1040gi';
+const eicSource = irs + '/publications/p596';
+const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+const money = value => dollars.format(value);
+const steps = ['Check scope', 'Income', 'Children', 'Review'];
+const scope = {
+  home: ['U.S. residency and Social Security numbers', 'You and your spouse on a joint return were U.S. citizens or resident aliens all year, had your main home in the U.S. for more than half of 2025, and had work-valid SSNs by the due date, including extensions.'],
+  deductions: ['Base standard deduction', 'You (and your spouse, if filing jointly) were under 65, were not blind, and could not be claimed as a dependent or as another person’s qualifying child. You have no itemized or special deductions, including qualified tips, overtime, or car loan interest.'],
+  income: ['Ordinary employee wages', 'Your income was regular W-2 wages plus, optionally, up to $1,500 of simple U.S. bank interest. No special W-2 income such as statutory employee wages or combat pay, other income, digital asset activity requiring a Yes answer, or reasons to file Schedule B.'],
+  other: ['No other credits, taxes, or payments to report', 'No Marketplace coverage, childcare, education or retirement savings credits, other adjustments, estimated or extension payments, prior credit disallowance, excess Social Security withholding, or other taxes such as Additional Medicare Tax.'],
+};
+const w2Row = () => ({ wages: '', withholding: '', socialSecurity: '', medicare: '' });
+const childRow = () => ({ year: '', relationship: '', months: '', student: false, januaryFirst: false, eligible: false });
+
+let current;
+let draft;
+let result;
+resetReturnWorkspace();
+
+export function resetReturnWorkspace() {
+  current = 0;
+  draft = {
+    status: '', filerYear: '', filerJan1: false, spouseYear: '', spouseJan1: false, scope: {},
+    w2s: [w2Row()], interest: '', children: [],
+  };
+  result = null;
+}
+
+const checkbox = (name, title, detail) =>
+  `<label class="choice return-choice"><input name="${name}" type="checkbox"><span><strong>${title}</strong>${detail ? `<small>${detail}</small>` : ''}</span></label>`;
+const select = (id, label, choices) =>
+  `<div class="field"><label for="${id}">${label}</label><select name="${id}" id="${id}" required><option value="">Choose one</option>${choices.map(([value, title]) => `<option value="${value}">${title}</option>`).join('')}</select></div>`;
+const year = (id, label) => `<div class="field"><label for="${id}">${label}</label><input class="return-input year-input" name="${id}" id="${id}" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="YYYY" required></div>`;
+
+function scopeForm() {
+  return `<h2>Before you start</h2>
+    <p class="field-help">Check every statement that applies. If any statement is unclear or doesn’t fit, use <a href="${irs}/individuals/free-tax-return-preparation-for-qualifying-taxpayers">IRS volunteer tax help</a> or <a href="${irs}/filing/individuals/how-to-file">IRS filing options</a>.</p>
+    <div class="return-choices">${Object.entries(scope).map(([key, [title, detail]]) => checkbox(key, title, detail)).join('')}</div>
+    ${select('status', '2025 federal filing status', Object.entries(RETURN_STATUSES).map(([key, value]) => [key, value.label]))}
+    <p class="field-help">Confirm your status, including the rules for head of household or surviving spouse. <a href="${instructions}">IRS Form 1040 instructions</a></p>
+    <div class="return-inline">${year('filerYear', 'Your birth year')}${checkbox('filerJan1', 'Born January 1')}</div>
+    <div class="return-inline" data-spouse hidden>${year('spouseYear', 'Spouse’s birth year')}${checkbox('spouseJan1', 'Spouse born January 1')}</div>`;
+}
+
+const amountInput = (name, label, required = false) =>
+  `<div class="field"><label for="${name}">${label}</label><div class="money"><span aria-hidden="true">$</span><input type="text" inputmode="decimal" maxlength="11" autocomplete="off" spellcheck="false" name="${name}" id="${name}" placeholder="0.00"${required ? ' required' : ''}></div></div>`;
+
+function incomeForm() {
+  return `<h2>Enter your W-2s</h2>
+    <p class="field-help">Add one row per form, including your spouse’s W-2s for a joint return. Use 0 when box 2 is blank.</p>
+    ${draft.w2s.map((_, i) => `<fieldset class="return-set">
+      <legend>W-2 ${i + 1}</legend>
+      <div class="choice-grid">${amountInput(`wages-${i}`, 'Box 1 · Wages', true)}
+      ${amountInput(`withholding-${i}`, 'Box 2 · Federal income tax withheld', true)}</div>
+      <details ${draft.w2s[i].socialSecurity || draft.w2s[i].medicare ? 'open' : ''}>
+        <summary>Boxes 4 and 6 · needed for some families with three or more children</summary>
+        <div class="choice-grid">${amountInput(`socialSecurity-${i}`, 'Box 4 · Social Security tax withheld')}
+        ${amountInput(`medicare-${i}`, 'Box 6 · Medicare tax withheld')}</div>
+      </details>
+      ${i ? `<button class="button plain return-remove" type="button" data-remove-w2="${i}">Remove W-2 ${i + 1}</button>` : ''}
+    </fieldset>`).join('')}
+    <button class="button plain" type="button" data-action="add-w2">Add another W-2</button>
+    ${amountInput('interest', 'Taxable U.S. bank interest, if any')}
+    <p class="field-help">Up to $1,500 from ordinary accounts. Use the taxable interest amount, often box 1 of Form 1099-INT.</p>`;
+}
+
+function childrenForm() {
+  return `<h2>Children you claim as dependents</h2>
+    <p class="field-help">Add each qualifying child, including an eligible older child. This return supports up to four. Leave names and Social Security numbers out of the app.</p>
+    ${draft.children.map((_, i) => `<fieldset class="return-set">
+      <legend>Child ${i + 1}</legend>
+      <div class="choice-grid">
+        ${year(`year-${i}`, 'Birth year')}
+        ${select(`relationship-${i}`, 'Relationship to you', RELATIONSHIPS.map(role => [role, role]))}
+        ${select(`months-${i}`, 'Months living with you in the U.S. in 2025', [7, 8, 9, 10, 11, 12].map(n => [n, n]))}
+      </div>
+      <p class="field-help">Choose 7 for more than half the year but less than seven months. Follow the <a href="${irs}/pub/irs-prior/f1040sei--2025.pdf">Schedule EIC instructions</a> for a child born or who died that year.</p>
+      <div class="return-choices">
+        ${checkbox(`januaryFirst-${i}`, 'Born January 1')}
+        ${checkbox(`student-${i}`, 'Full-time student', 'Full-time for at least five calendar months, as defined by the IRS.')}
+        ${checkbox(`eligible-${i}`, 'This child meets the qualifying-child rules', 'This child is younger than you or your spouse, a U.S. citizen, national, or resident alien with a work-valid SSN by the filing due date including extensions, did not provide over half of their own support or file a joint return, and nobody else will claim the child or use the child for EIC. No special custody or disability rules are needed.')}
+      </div>
+      <button class="button plain return-remove" type="button" data-remove-child="${i}">Remove child ${i + 1}</button>
+    </fieldset>`).join('')}
+    ${draft.children.length < 4 ? '<button class="button plain" type="button" data-action="add-child">Add a child</button>' : ''}
+    <p class="field-help">Families with a different child tax ID, shared custody, a permanent disability, or a fifth dependent can check <a href="${irs}/individuals/free-tax-return-preparation-for-qualifying-taxpayers">IRS volunteer tax help</a>. <a href="${eicSource}">IRS qualifying child rules</a></p>`;
+}
+
+function showReview() {
+  if (!result || result.error) {
+    return `<h2>Review your inputs</h2><p class="notice">${result?.error ?? 'Complete the income and child sections to calculate your return.'}</p>
+      <div class="actions"><button class="button primary" type="button" data-action="edit-income">Review W-2 amounts</button><button type="button" class="button plain" data-action="edit-scope">Review filing details</button><button class="button plain" type="button" data-action="back">Review children</button></div>`;
+  }
+  const items = [
+    ['Adjusted gross income', '11b', result.agi],
+    ['Standard deduction', '12e', result.deduction],
+    ['Taxable income', '15', result.taxable],
+    ['Federal tax before credits', '16', result.tax],
+    ['Child Tax Credit and Credit for Other Dependents', '19', result.credits.nonrefundable],
+    ['Federal tax after credits', '24', result.totalTax],
+    ['Federal income tax withheld', '25d', result.withholding],
+    ['Earned Income Tax Credit', '27a', result.eic],
+    ['Refundable Additional Child Tax Credit', '28', result.credits.refundable],
+    ['Total payments and refundable credits', '33', result.payments],
+  ];
+  const title = result.refund ? 'Calculated federal refund' : result.due ? 'Calculated federal balance due' : 'Federal return balances at zero';
+  const math = result.due
+    ? `${money(result.totalTax)} in tax minus ${money(result.payments)} in payments and refundable credits.`
+    : `${money(result.payments)} in payments and refundable credits minus ${money(result.totalTax)} in tax.`;
+  return `<div class="return-hero-result">
+      <h2 class="metric-label">${title}</h2><p class="metric">${money(result.refund || result.due)}</p><p>${math}</p>
+    </div>
+    <p class="field-help">Amounts are for 2025 federal income tax before any penalties, interest, or IRS adjustments.</p>
+    <dl class="amounts">${items.map(([label, line, number]) => `<div><dt>${label} <small>Line ${line}</small></dt><dd>${money(number)}</dd></div>`).join('')}</dl>
+    <details>
+      <summary>How the family credits were calculated</summary>
+      <p>We used the IRS EIC table for ${Math.min(result.eicChildren, 3)} qualifying children and your filing status. Schedule 8812 starts with ${money(result.credits.maximum)} for ${result.credits.qualifying} children under 17 and ${result.credits.other} older dependents, and subtracts ${money(result.credits.phaseout)} for the income phaseout. The nonrefundable credit can only reduce your federal tax. The refundable portion uses the Schedule 8812 earnings calculation${result.credits.payrollApplies ? ' and compares it with the payroll-tax method for three or more qualifying children' : ''}.</p>
+      <p class="field-help"><a href="${irs}/publications/p1040">IRS tax and EIC tables</a> · <a href="${irs}/instructions/i1040s8">Schedule 8812 instructions</a></p>
+    </details>
+    <section class="return-downloads" aria-labelledby="return-download-heading">
+      <h2 id="return-download-heading">Download your 2025 federal forms</h2>
+      <p>Open the editable PDFs locally. Add your name, address, SSNs, and other required personal fields. Review the entries, sign the 1040, and attach W-2 copies and the schedules shown below. Joint returns require both signatures.</p>
+      <div class="actions">
+        <button type="button" class="button primary" data-pdf="1040">Download Form 1040 ↓</button>
+        ${result.credits.nonrefundable || result.credits.refundable ? '<button type="button" class="button plain" data-pdf="8812">Download Schedule 8812 ↓</button>' : ''}
+        ${result.eic && result.eicChildren ? '<button type="button" class="button plain" data-pdf="eic">Download Schedule EIC ↓</button>' : ''}
+      </div>
+      <p class="field-help"><a href="${instructions}">Review IRS filing instructions</a> · <a href="${irs}/filing/where-to-file-paper-tax-returns-with-or-without-a-payment">Where to mail your return</a></p>
+      <p class="error" role="status" data-pdf-status></p>
+    </section>
+    <div class="actions"><button class="button plain" type="button" data-action="back">Edit children</button><button class="button plain" type="button" data-action="edit-income">Edit income</button></div>`;
+}
+
+function reflect(form, values) {
+  for (const [name, value] of Object.entries(values)) {
+    const control = form.elements.namedItem(name);
+    if (control) {
+      if (control.type === 'checkbox') control.checked = value;
+      else control.value = value;
+    }
+  }
+}
+
+function setSpouseFields(form) {
+  const spouseFields = form.querySelector('[data-spouse]');
+  const show = form.elements.status.value === 'joint';
+  spouseFields.hidden = !show;
+  spouseFields.querySelectorAll('input').forEach(control => { control.disabled = !show; });
+}
+
+function capture(form) {
+  const data = new FormData(form);
+  if (current === 0) {
+    for (const key of Object.keys(scope)) draft.scope[key] = data.has(key);
+    for (const key of ['status', 'filerYear', 'spouseYear']) draft[key] = data.get(key) ?? '';
+    for (const key of ['filerJan1', 'spouseJan1']) draft[key] = data.has(key);
+  } else if (current === 1) {
+    draft.w2s.forEach((row, i) => {
+      for (const key of Object.keys(row)) row[key] = data.get(`${key}-${i}`);
+    });
+    draft.interest = data.get('interest');
+  } else if (current === 2) {
+    draft.children.forEach((row, i) => {
+      for (const key of ['year', 'relationship', 'months']) row[key] = data.get(`${key}-${i}`);
+      for (const key of ['student', 'januaryFirst', 'eligible']) row[key] = data.has(`${key}-${i}`);
+    });
+  }
+}
+
+function calculate() {
+  const optional = value => value.trim() === '' ? null : parseMoney(value);
+  const w2s = draft.w2s.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, optional(value)])));
+  const interest = draft.interest.trim() === '' ? 0 : parseMoney(draft.interest);
+  return prepareReturn({
+    status: draft.status, w2s, interest,
+    filer: { year: Number(draft.filerYear), januaryFirst: draft.filerJan1 },
+    spouse: { year: Number(draft.spouseYear), januaryFirst: draft.spouseJan1 },
+    scopeConfirmed: Object.keys(scope).every(key => draft.scope[key]) && draft.children.every(child => child.eligible),
+    children: draft.children.map(child => ({ ...child, year: Number(child.year), months: Number(child.months) })),
+  });
+}
+
+export function mountReturnWorkspace(root) {
+  function render(moveFocus = false, focusId = '') {
+    const body = [scopeForm, incomeForm, childrenForm, showReview][current]();
+    const nav = current === 3 ? '' : `
+      <p class="error" role="alert" data-return-error></p>
+      <div class="actions">
+        ${current ? '<button type="button" class="button plain" data-action="back">Back</button>' : ''}
+        <button class="button primary" type="submit">${current === 2 ? 'Calculate federal return' : 'Continue'} →</button>
+      </div>`;
+    root.innerHTML = `<ol class="return-progress" aria-label="Return steps">
+      ${steps.map((step, i) => `<li ${i === current ? 'aria-current="step"' : ''}>${step}</li>`).join('')}
+      </ol><form class="panel form-panel return-panel" autocomplete="off">${body}${nav}</form>`;
+    const form = root.querySelector('form');
+    if (current === 0) {
+      reflect(form, { ...draft, ...draft.scope });
+      setSpouseFields(form);
+    }
+    if (current === 1) {
+      reflect(form, { interest: draft.interest });
+      draft.w2s.forEach((row, i) => reflect(form, Object.fromEntries(Object.entries(row).map(([key, value]) => [`${key}-${i}`, value]))));
+    }
+    if (current === 2) {
+      draft.children.forEach((row, i) => reflect(form, Object.fromEntries(Object.entries(row).map(([key, value]) => [`${key}-${i}`, value]))));
+    }
+    if (focusId) form.elements.namedItem(focusId)?.focus();
+    else if (moveFocus) {
+      const heading = form.querySelector('h2');
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus();
+      }
+    }
+  }
+
+  root.addEventListener('input', ({ target }) => {
+    if (target.form) capture(target.form);
+  });
+
+  root.addEventListener('change', ({ target }) => {
+    if (target.name === 'status') setSpouseFields(target.form);
+  });
+
+  root.addEventListener('submit', event => {
+    event.preventDefault();
+    capture(event.target);
+    const error = event.target.querySelector('[data-return-error]');
+    if (current === 0 && !Object.keys(scope).every(key => draft.scope[key])) {
+      error.textContent = 'Check each statement before continuing. If one does not apply, use the free filing options.';
+      return;
+    }
+    if (current === 1 && (
+      draft.w2s.some(row => Object.values(row).some(value => value.trim() && parseMoney(value) === null)) ||
+      (draft.interest.trim() && (parseMoney(draft.interest) === null || parseMoney(draft.interest) > 150_000))
+    )) {
+      error.textContent = 'Enter amounts as dollars with up to two decimal places. This tool supports up to $1,500 of taxable bank interest.';
+      return;
+    }
+    if (current === 2) {
+      if (draft.children.some(child => !child.eligible)) {
+        error.textContent = 'Confirm the qualifying-child rules for each child before calculating.';
+        return;
+      }
+      result = calculate();
+    }
+    current++;
+    render(true);
+  });
+
+  root.addEventListener('click', async ({ target }) => {
+    const control = target.closest('button');
+    if (!control) return;
+    const { action, pdf, removeW2, removeChild } = control.dataset;
+    if (pdf) {
+      const status = root.querySelector('[data-pdf-status]');
+      control.disabled = true;
+      status.textContent = '';
+      try {
+        await downloadTaxPdf(pdf, result);
+        status.textContent = 'Your PDF is ready. Check your downloads.';
+      } catch (error) {
+        status.textContent = 'The form could not be prepared. Try again or use the linked IRS instructions.';
+        console.error(error);
+      } finally {
+        control.disabled = false;
+      }
+      return;
+    }
+    if (['back', 'edit-income', 'edit-scope'].includes(action)) {
+      capture(control.form);
+      current = action === 'edit-scope' ? 0 : action === 'edit-income' ? 1 : current - 1;
+      result = null;
+      render(true);
+    } else if (action === 'add-w2' || action === 'add-child' || removeW2 !== undefined || removeChild !== undefined) {
+      capture(control.form);
+      if (action === 'add-w2') {
+        draft.w2s.push(w2Row());
+        render(false, `wages-${draft.w2s.length - 1}`);
+      } else if (action === 'add-child') {
+        draft.children.push(childRow());
+        render(false, `year-${draft.children.length - 1}`);
+      } else {
+        if (removeW2 !== undefined) draft.w2s.splice(Number(removeW2), 1);
+        else draft.children.splice(Number(removeChild), 1);
+        render(true);
+      }
+    }
+  });
+
+  render();
+}

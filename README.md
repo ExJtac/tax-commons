@@ -1,35 +1,41 @@
 # Tax Commons
 
-**Work in progress.** This toolkit supports filing preparation and a limited federal wage estimate.
+**Work in progress.** Tax Commons is free, open-source software for U.S. federal tax preparation. The **2025 return** workflow takes multiple W-2s, calculates federal income tax and family credits, and generates editable IRS PDFs. The **2026 planner** offers a document checklist, a wage estimate, and official free filing options.
 
-Tax Commons is a free, browser-based toolkit for getting ready to file a 2026 U.S. federal individual return. It includes a document checklist, a wage-only federal income tax planning estimate, an initial Earned Income Tax Credit income check, and official free filing routes. It creates no tax return and cannot submit one. State returns, business bookkeeping, and production e-file are outside this release.
+## 2025 return coverage
 
-There are no fees, ads, upsells, or refund loans. The app has no backend. It keeps wage and withholding figures in tab memory, and can optionally remember profile choices and checklist marks on the device. It does not ask for tax IDs, documents, bank information, or an account. External filing services have their own privacy practices and eligibility rules.
+The supported return uses the base standard deduction and covers ordinary W-2 wages, up to $1,500 of ordinary U.S. bank interest that requires no Schedule B, and up to four qualifying child dependents with work-valid SSNs. It supports single, married filing jointly, head of household, and qualifying surviving spouse. The app walks through additional scope checks before generating a return. Special W-2 treatment, shared custody or disability exceptions, other credits and taxes, state returns, and electronic submission are outside this workflow.
 
-## Run locally
+The app calculates federal income tax from the IRS tax table or computation worksheet, the Earned Income Tax Credit, and the Child Tax Credit, Credit for Other Dependents, and refundable Additional Child Tax Credit from Schedule 8812. The review page shows how federal withholding and refundable credits affect the refund or balance due before penalties, interest, or IRS adjustments. The editable PDF downloads include Form 1040 and Schedules 8812 and EIC when applicable. Enter identity details in the downloaded PDFs and review and sign the return before using it.
 
-Use Node.js 20+ for tests and Python 3 for the static build. No packages are required.
+The public 2026 Form 1040 was marked draft at implementation. The 2026 planner is for planning, and the return workflow uses the finalized 2025 IRS forms and tables.
+
+## Privacy
+
+The app runs in the browser without an application backend. The return workflow keeps inputs in tab memory. Tax Commons does not ask for names, Social Security numbers, document uploads, or bank information. The 2026 planner can optionally remember checklist and profile choices on the device. Downloaded PDFs stay wherever you save them. The app has no fees, ads, upsells, or refund loans.
+
+## Run locally and test
+
+Use Node.js 20+ for tests and Python 3 for the static build. The build downloads and verifies the pinned IRS forms and the MIT-licensed PDF library. The app serves those assets locally and does not fetch them from third parties when preparing a return.
 
 ```sh
-node --test
 tax_commons_preview="$(mktemp -d)"
 python3 build.py "$tax_commons_preview"
+TAX_COMMONS_PDF_ASSETS="$tax_commons_preview/return/assets" node --test
 python3 -m http.server --bind 127.0.0.1 --directory "$tax_commons_preview" 8080
 ```
 
-Open http://127.0.0.1:8080. The build generates the static app and a matching source ZIP in the output directory. Any static web server can host that directory.
+Open http://127.0.0.1:8080. The output contains the static app and a corresponding source ZIP. Remove the temporary output directory when finished.
 
-## Tax rules
+The test suite checks the published tax and EIC table examples in [IRS Publication 1040](https://www.irs.gov/publications/p1040), the joint-return EIC worksheet example in [Publication 596](https://www.irs.gov/publications/p596), and the published [Schedule 8812](https://www.irs.gov/pub/irs-prior/f1040s8--2025.pdf) and [instructions](https://www.irs.gov/instructions/i1040s8) examples for age and phaseout. Synthetic cases exercise refunds, balances due, and credit limits. PDF tests reopen the official forms to verify calculations, visual appearances, and editable identity fields. These checks cover the documented scope. They do not establish IRS e-file approval or independent preparer review.
 
-The planning estimate applies the base 2026 standard deduction and marginal rates from [IRS Revenue Procedure 2025-32](https://www.irs.gov/irb/2025-45_IRB). It excludes credits, additional deductions and taxes, and the IRS tax table used for filing. There is no refund or balance due estimate. The EITC screen compares wage income with the published income limits under its stated assumptions. Eligibility requires additional checks. [IRS EITC tables and limits](https://www.irs.gov/credits-deductions/individuals/earned-income-tax-credit/earned-income-and-earned-income-tax-credit-eitc-tables).
-
-Tax year is explicit in the engine and UI. Review final IRS forms, instructions, and test cases before broadening tax coverage. The IRS publishes a separate [e-file provider application](https://www.irs.gov/e-file-providers/become-an-authorized-e-file-provider) and [1040 assurance testing scenarios](https://www.irs.gov/e-file-providers/tax-year-2026-form-1040-series-and-extensions-modernized-e-file-mef-assurance-testing-system-ats-information) for production filing.
+The 2026 planning estimate uses [IRS Revenue Procedure 2025-32](https://www.irs.gov/irb/2025-45_IRB). It calculates regular income tax before credits from W-2 wages and the base standard deduction.
 
 ## Contributing
 
 Keep the latest intended source committed and pushed to this public GitHub repository. Keep Tax Commons separate from proprietary projects. Use synthetic examples and fixtures, and keep credentials, taxpayer or customer data, and generated output out of Git.
 
-Review the committed changes and run `node --test` before pushing. Report what you verified and which filing capabilities are still in development.
+Review the committed changes and run the tests before pushing. Report what you verified and which filing capabilities are still in development.
 
 ## License
 

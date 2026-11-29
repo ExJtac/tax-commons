@@ -1,0 +1,121 @@
+const prefix = (page, field) => `topmostSubform[0].Page${page}[0].${field}`;
+const pageOne = Object.freeze({ '1a': 47, '1z': 57, '2b': 59, 9: 73, '11a': 75 });
+const pageTwo = Object.freeze({
+  '11b': 1, '12e': 2, 14: 5, 15: 6, 16: 8, 18: 10, 19: 11, 21: 13, 22: 14, 24: 16,
+  '25a': 17, '25d': 20, '27a': 23, 28: 24, 32: 28, 33: 29, 34: 30, '35a': 31, 37: 35,
+});
+const statuses = {
+  single: 'Checkbox_ReadOrder[0].c1_8[0]',
+  joint: 'Checkbox_ReadOrder[0].c1_8[1]',
+  household: 'c1_8[0]',
+  surviving: 'c1_8[1]',
+};
+const requiredZeros = new Set(['15', '16', '18', '22', '24', '33']);
+
+function set(form, page, field, value) {
+  form.getTextField(prefix(page, field)).setText(String(value));
+}
+
+function check(form, page, field) {
+  form.getCheckBox(prefix(page, field)).check();
+}
+
+function fill1040(form, result) {
+  for (const [page, fields] of [[1, pageOne], [2, pageTwo]]) {
+    for (const [line, index] of Object.entries(fields)) {
+      const value = result.lines[line];
+      if (value || requiredZeros.has(line)) {
+        set(form, page, `f${page}_${String(index).padStart(2, '0')}[0]`, value);
+      }
+    }
+  }
+  check(form, 1, statuses[result.status]);
+  check(form, 1, 'c1_5[0]'); // Main home in the U.S. more than half the year.
+  check(form, 1, 'c1_10[1]'); // No digital asset activity requiring a Yes answer.
+  for (const [index, child] of result.children.entries()) {
+    const table = 'Table_Dependents[0].';
+    const row = n => `${table}Row${n}[0].Dependent${index + 1}[0].`;
+    set(form, 1, `${table}Row4[0].f1_${43 + index}[0]`, child.relationship);
+    check(form, 1, `${row(5)}c1_${12 + index * 2}[0]`);
+    check(form, 1, `${row(5)}c1_${13 + index * 2}[0]`);
+    if (child.student) check(form, 1, `${row(6)}c1_${20 + index * 2}[0]`);
+    check(form, 1, `${row(7)}c1_${28 + index}[${child.ctc ? 0 : 1}]`);
+  }
+}
+
+function fill8812(form, result) {
+  const c = result.credits;
+  const entries = {
+    3: result.agi, 8: result.agi, 9: c.qualifying, 10: c.qualifying * 2_200,
+    12: c.other * 500, 13: c.maximum, 14: c.threshold, 15: c.phaseoutBase,
+    16: c.phaseout, 17: c.potential, 18: result.tax, 19: c.nonrefundable,
+  };
+  for (const [field, value] of Object.entries(entries)) set(form, 1, `f1_${field}[0]`, value);
+  set(form, 1, 'Line6ReadOrder[0].f1_11[0]', c.other);
+  check(form, 1, 'c1_1[1]'); // Line 12 Yes. The schedule is offered only when a credit is claimed.
+
+  if (!c.unused) return;
+  set(form, 2, 'f2_2[0]', c.unused);
+  if (!c.refundableCap) return;
+  const partTwo = {
+    3: c.qualifying, 4: c.refundableCap, 5: c.smallerCap,
+    6: result.wages, 9: c.wageMethod, 16: c.refundable,
+  };
+  if (c.wagesAboveMinimum) partTwo[8] = c.wagesAboveMinimum;
+  if (c.payrollApplies) {
+    Object.assign(partTwo, {
+      10: c.payroll, 11: 0, 12: c.payroll, 13: result.eic, 14: c.payrollMethod,
+      15: Math.max(c.wageMethod, c.payrollMethod),
+    });
+  }
+  for (const [field, value] of Object.entries(partTwo)) set(form, 2, `f2_${field}[0]`, value);
+  check(form, 2, `c2_1[${c.wagesAboveMinimum ? 1 : 0}]`);
+  check(form, 2, `c2_2[${c.qualifying >= 3 ? 1 : 0}]`);
+}
+
+const eicStudentYes = [
+  'Line4a_Child1_ReadOrder[0].Yes_ReadOrder[0].c1_1[0]',
+  'Line4a_Child2_ReadOrder[0].Yes_ReadOrder[0].c1_2[0]',
+  'Line4a_Child3_Yes_ReadOrder[0].c1_3[0]',
+];
+
+function fillEic(form, result) {
+  const children = result.children.slice(0, 3);
+  for (const [index, child] of children.entries()) {
+    const group = index < 2 ? `Year${index + 1}_ReadOrder[0].` : '';
+    for (const [digit, value] of [...String(child.year)].entries()) {
+      const field = String(9 + index * 4 + digit).padStart(2, '0');
+      set(form, 1, `${group}f1_${field}[0]`, value);
+    }
+    if (child.age >= 19) check(form, 1, eicStudentYes[index]);
+    set(form, 1, `f1_${21 + index}[0]`, child.relationship);
+    set(form, 1, `Line6_Child${index + 1}_ReadOrder[0].f1_${24 + index}[0]`, child.months);
+  }
+}
+
+const fillers = { '1040': fill1040, '8812': fill8812, eic: fillEic };
+
+export async function fillTaxPdf(PDFDocument, template, kind, result) {
+  const pdf = await PDFDocument.load(template);
+  fillers[kind](pdf.getForm(), result);
+  // Keep the official forms editable so names, SSNs, and other personal entries stay outside the app.
+  return pdf.save();
+}
+
+export async function downloadTaxPdf(kind, result) {
+  const templateUrl = new URL(`./assets/${kind}.pdf`, import.meta.url);
+  const [{ PDFDocument }, response] = await Promise.all([
+    import('./assets/pdf-lib.mjs'),
+    fetch(templateUrl),
+  ]);
+  if (!response.ok) throw new Error('Could not load the IRS form template.');
+  const bytes = await fillTaxPdf(PDFDocument, await response.arrayBuffer(), kind, result);
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `Tax-Commons-2025-${kind === '1040' ? 'Form-1040' : kind === 'eic' ? 'Schedule-EIC' : 'Schedule-8812'}.pdf`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
